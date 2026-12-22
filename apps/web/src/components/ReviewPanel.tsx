@@ -2,7 +2,6 @@
 
 import { useEffect, useState } from "react";
 import { Check, ClipboardCheck, RefreshCw, XCircle } from "lucide-react";
-import { submitFindingReview } from "@/lib/api";
 import type {
   CriticalityNBR16747,
   FindingRead,
@@ -11,13 +10,27 @@ import type {
   ReviewStatus,
 } from "@/lib/types";
 
+export interface ReviewSubmitPayload {
+  reviewStatus: Exclude<ReviewStatus, "pending">;
+  correctedClassCode?: string | null;
+  reviewerName: string;
+  reviewerNotes?: string | null;
+  eligibleForActiveLearning: boolean;
+  criticalityNbr16747: CriticalityNBR16747;
+  pathologyOrigin: PathologyOrigin;
+  gutGravity: number;
+  gutUrgency: number;
+  gutTendency: number;
+  recommendedAction?: string | null;
+}
+
 interface ReviewPanelProps {
   findings: FindingRead[];
   selectedFinding: FindingRead | null;
   taxonomy: PathologyClass[];
   defaultReviewerName: string;
   onSelectFinding: (finding: FindingRead) => void;
-  onFindingUpdated: (updated: FindingRead) => void;
+  onSubmitReview: (findingId: string, payload: ReviewSubmitPayload) => Promise<void>;
 }
 
 const CRIT_STYLE: Record<CriticalityNBR16747, string> = {
@@ -39,7 +52,7 @@ export function ReviewPanel({
   taxonomy,
   defaultReviewerName,
   onSelectFinding,
-  onFindingUpdated,
+  onSubmitReview,
 }: ReviewPanelProps) {
   const [reviewerName, setReviewerName] = useState(defaultReviewerName);
   const [correctedCode, setCorrectedCode] = useState<string>("");
@@ -53,6 +66,10 @@ export function ReviewPanel({
   const [activeLearning, setActiveLearning] = useState<boolean>(true);
   const [saving, setSaving] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setReviewerName(defaultReviewerName);
+  }, [defaultReviewerName]);
 
   useEffect(() => {
     if (selectedFinding) {
@@ -76,20 +93,19 @@ export function ReviewPanel({
     setSaving(true);
     setError(null);
     try {
-      const updated = await submitFindingReview(selectedFinding.id, {
-        review_status: status,
-        corrected_class_code: status === "reclassified" ? correctedCode : null,
-        reviewer_name: reviewerName.trim() || "Eng. Revisor",
-        reviewer_notes: notes.trim() || null,
-        eligible_for_active_learning: activeLearning,
-        criticality_nbr16747: criticality,
-        pathology_origin: origin,
-        gut_gravity: gutG,
-        gut_urgency: gutU,
-        gut_tendency: gutT,
-        recommended_action: recommendedAction.trim() || null,
+      await onSubmitReview(selectedFinding.id, {
+        reviewStatus: status,
+        correctedClassCode: status === "reclassified" ? correctedCode : null,
+        reviewerName: reviewerName.trim() || "Eng. Revisor",
+        reviewerNotes: notes.trim() || null,
+        eligibleForActiveLearning: activeLearning,
+        criticalityNbr16747: criticality,
+        pathologyOrigin: origin,
+        gutGravity: gutG,
+        gutUrgency: gutU,
+        gutTendency: gutT,
+        recommendedAction: recommendedAction.trim() || null,
       });
-      onFindingUpdated(updated);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Erro ao salvar revisão.");
     } finally {
@@ -102,9 +118,7 @@ export function ReviewPanel({
       <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
         <div className="flex items-center gap-2">
           <ClipboardCheck className="h-4 w-4 text-blue-600" />
-          <h2 className="text-sm font-semibold text-slate-900">
-            Auditoria NBR 16747 & HITL
-          </h2>
+          <h2 className="text-sm font-semibold text-slate-900">Auditoria NBR 16747 & HITL</h2>
         </div>
         <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600">
           {findings.length} {findings.length === 1 ? "achado" : "achados"}
@@ -115,7 +129,7 @@ export function ReviewPanel({
       <div className="max-h-44 overflow-y-auto space-y-1.5 pr-1">
         {findings.length === 0 ? (
           <p className="rounded-lg border border-dashed border-slate-200 p-4 text-center text-xs text-slate-500">
-            Nenhuma patologia acima do limiar mínimo nesta imagem (possível superfície saudável / Hard Negative).
+            Nenhuma patologia acima do limiar mínimo nesta imagem (possível superfície saudável).
           </p>
         ) : (
           findings.map((f) => {
@@ -179,7 +193,6 @@ export function ReviewPanel({
             </div>
           </div>
 
-          {/* Matriz GUT (G x U x T) & Classificação NBR 16747 */}
           <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 space-y-2">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-bold uppercase tracking-wider text-slate-700">
@@ -271,6 +284,7 @@ export function ReviewPanel({
               Engenheiro / Revisor
               <input
                 type="text"
+                maxLength={120}
                 value={reviewerName}
                 onChange={(e) => setReviewerName(e.target.value)}
                 className="mt-1 w-full rounded-md border border-slate-200 px-2.5 py-1.5 text-xs"
@@ -296,6 +310,7 @@ export function ReviewPanel({
               Ação Recomendada (NBR 16747)
               <input
                 type="text"
+                maxLength={600}
                 value={recommendedAction}
                 onChange={(e) => setRecommendedAction(e.target.value)}
                 placeholder="Ex.: Recuperação estrutural com injeção epóxi em 48h"
@@ -307,6 +322,7 @@ export function ReviewPanel({
               Parecer técnico (incluído no BCF)
               <textarea
                 rows={2}
+                maxLength={2000}
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
                 placeholder="Ex.: Fissura ativa 0.4mm em pilar de concreto armado."
@@ -321,7 +337,7 @@ export function ReviewPanel({
                 onChange={(e) => setActiveLearning(e.target.checked)}
                 className="rounded border-slate-300 text-blue-600"
               />
-              Enviar revisão para fila de Active Learning (Google Drive)
+              Marcar revisão para fila de Active Learning (próximo treino)
             </label>
           </div>
 

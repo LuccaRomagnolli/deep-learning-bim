@@ -1,106 +1,312 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { onAuthStateChanged, type User } from "firebase/auth";
 import {
   AlertTriangle,
   Box,
   Building2,
   Camera,
   Download,
+  ExternalLink,
   Image as ImageIcon,
   ListOrdered,
+  LogIn,
+  LogOut,
   Plus,
   ShieldCheck,
   Upload,
 } from "lucide-react";
+import { downloadInspectionBcfZip } from "@/lib/bcfZipClient";
+import { auth, signInWithGooglePopup, signOutUser } from "@/lib/firebase";
 import {
-  analyzeInspectionPhoto,
-  createInspection,
-  fetchActiveModel,
-  fetchInspections,
-  fetchTaxonomy,
-  getBcfExportUrl,
-} from "@/lib/api";
-import type {
-  ActiveModelInfo,
-  FindingRead,
-  InspectionImageRead,
-  InspectionRead,
-  PathologyClass,
-} from "@/lib/types";
+  createInspectionDoc,
+  saveAnalyzedPhotoDocs,
+  subscribeUserInspections,
+  updateFindingReviewDoc,
+} from "@/lib/firestoreRepo";
+import { OFFICIAL_TAXONOMY } from "@/lib/taxonomy";
+import type { FindingRead, InspectionImageRead, InspectionRead } from "@/lib/types";
+import { analyzePhotoInBrowser } from "@/lib/visionClient";
 import { BimViewer3D } from "./BimViewer3D";
 import { MaskCanvas } from "./MaskCanvas";
-import { ReviewPanel } from "./ReviewPanel";
+import { ReviewPanel, type ReviewSubmitPayload } from "./ReviewPanel";
 
 type WorkspaceTab = "inspect2d" | "bim3d" | "gut";
 
+function makeSampleConcreteDataUrl(variant: 1 | 2): string {
+  if (typeof document === "undefined") return "";
+  const c = document.createElement("canvas");
+  c.width = 720;
+  c.height = 540;
+  const ctx = c.getContext("2d");
+  if (!ctx) return "";
+  ctx.fillStyle = variant === 1 ? "#a3a7ad" : "#b5b8bc";
+  ctx.fillRect(0, 0, 720, 540);
+  for (let i = 0; i < 3600; i++) {
+    const x = (i * 97) % 720;
+    const y = (i * 53) % 540;
+    const v = 135 + ((i * 29) % 45);
+    ctx.fillStyle = `rgb(${v},${v},${v + 2})`;
+    ctx.fillRect(x, y, 3, 3);
+  }
+  if (variant === 1) {
+    ctx.strokeStyle = "#1f2937";
+    ctx.lineWidth = 6;
+    ctx.beginPath();
+    ctx.moveTo(140, 70);
+    ctx.lineTo(250, 190);
+    ctx.lineTo(350, 320);
+    ctx.lineTo(480, 465);
+    ctx.stroke();
+    ctx.fillStyle = "rgba(55,65,81,0.55)";
+    ctx.beginPath();
+    ctx.ellipse(560, 180, 82, 68, 0, 0, Math.PI * 2);
+    ctx.fill();
+  } else {
+    ctx.fillStyle = "rgba(45,62,80,0.45)";
+    ctx.beginPath();
+    ctx.ellipse(340, 270, 165, 115, 0.2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  return c.toDataURL("image/png");
+}
+
+function buildReadOnlyShowcase(): InspectionRead {
+  const now = new Date().toISOString();
+  return {
+    id: "showcase-demo",
+    title: "Vistoria Demonstrativa — Torre A (Entre com Google para salvar)",
+    site_id: "OBRA-SP-2026-TORRE-A",
+    ifc_project_id: "2O2Fr$t4X7Zf8NOew3FNr2",
+    ifc_model_name: "TorreA_Estrutural.ifc",
+    inspector_name: "Eng. Inspetor",
+    status: "open",
+    created_at: now,
+    images: [
+      {
+        id: "showcase-img-1",
+        inspection_id: "showcase-demo",
+        filename: "pilar_p14_trinca_subsolo.png",
+        image_url: makeSampleConcreteDataUrl(1),
+        sha256: "showcase-1",
+        width: 1024,
+        height: 768,
+        qc_status: "pass",
+        qc_report: {
+          width: 1024,
+          height: 768,
+          laplacian_variance: 974.2,
+          mean_brightness: 152.4,
+          contrast_std: 36.2,
+          underexposed_ratio: 0.01,
+          overexposed_ratio: 0.0,
+          quality_score: 0.94,
+          status: "pass",
+          flags: [],
+          recommendations: [],
+        },
+        model_version: "preview-diagnostic-0.1.0",
+        model_mode: "untrained_diagnostic_preview",
+        ifc_element_guid: "3cUahvA8f8gP9xLkQ0mN1B",
+        storey: "Subsolo 1",
+        space_name: "Pilar P14",
+        created_at: now,
+        findings: [
+          {
+            id: "showcase-f-1",
+            image_id: "showcase-img-1",
+            class_code: "crack_structural",
+            label_pt: "Fissura / Trinca / Rachadura",
+            group_name: "structural_concrete",
+            severity: "high",
+            color_hex: "#EF4444",
+            bbox_xyxy: [130, 65, 500, 470],
+            polygon_norm: [
+              [0.18, 0.11],
+              [0.38, 0.31],
+              [0.52, 0.56],
+              [0.69, 0.88],
+              [0.62, 0.9],
+              [0.44, 0.61],
+              [0.3, 0.38],
+              [0.15, 0.16],
+            ],
+            mask_area_ratio: 0.045,
+            confidence_raw: 0.88,
+            confidence_calibrated: 0.83,
+            decision_zone: "needs_review",
+            model_version: "preview-diagnostic-0.1.0",
+            criticality_nbr16747: "critico",
+            pathology_origin: "endogena",
+            gut_gravity: 5,
+            gut_urgency: 5,
+            gut_tendency: 4,
+            gut_score: 100,
+            recommended_action: "Escoramento preventivo e injeção de resina epóxi em 48h.",
+            review_status: "approved",
+            corrected_class_code: null,
+            reviewer_name: "Eng. Inspetor",
+            reviewer_notes: "Trinca estrutural ativa 0.4mm em pilar P14.",
+            eligible_for_active_learning: true,
+            reviewed_at: now,
+          },
+        ],
+      },
+      {
+        id: "showcase-img-2",
+        inspection_id: "showcase-demo",
+        filename: "fachada_norte_infiltracao.png",
+        image_url: makeSampleConcreteDataUrl(2),
+        sha256: "showcase-2",
+        width: 1024,
+        height: 768,
+        qc_status: "pass",
+        qc_report: {
+          width: 1024,
+          height: 768,
+          laplacian_variance: 812.5,
+          mean_brightness: 164.0,
+          contrast_std: 31.8,
+          underexposed_ratio: 0.0,
+          overexposed_ratio: 0.0,
+          quality_score: 0.91,
+          status: "pass",
+          flags: [],
+          recommendations: [],
+        },
+        model_version: "preview-diagnostic-0.1.0",
+        model_mode: "untrained_diagnostic_preview",
+        ifc_element_guid: "5eWcjxC0h0iR1zNmS2oP4J",
+        storey: "Térreo",
+        space_name: "Parede Fachada Norte",
+        created_at: now,
+        findings: [
+          {
+            id: "showcase-f-2",
+            image_id: "showcase-img-2",
+            class_code: "water_infiltration",
+            label_pt: "Infiltração / Mancha de Umidade",
+            group_name: "moisture_biodeterioration",
+            severity: "high",
+            color_hex: "#0284C7",
+            bbox_xyxy: [170, 150, 510, 390],
+            polygon_norm: [
+              [0.24, 0.28],
+              [0.71, 0.29],
+              [0.72, 0.72],
+              [0.24, 0.7],
+            ],
+            mask_area_ratio: 0.142,
+            confidence_raw: 0.78,
+            confidence_calibrated: 0.74,
+            decision_zone: "needs_review",
+            model_version: "preview-diagnostic-0.1.0",
+            criticality_nbr16747: "regular",
+            pathology_origin: "exogena",
+            gut_gravity: 3,
+            gut_urgency: 3,
+            gut_tendency: 3,
+            gut_score: 27,
+            recommended_action: "Revisar impermeabilização da junta e repintar em até 30 dias.",
+            review_status: "approved",
+            corrected_class_code: null,
+            reviewer_name: "Eng. Inspetor",
+            reviewer_notes: "Mancha de umidade recorrente após chuvas.",
+            eligible_for_active_learning: true,
+            reviewed_at: now,
+          },
+        ],
+      },
+    ],
+  };
+}
+
 export function InspectionWorkspace() {
-  const [modelInfo, setModelInfo] = useState<ActiveModelInfo | null>(null);
-  const [taxonomy, setTaxonomy] = useState<PathologyClass[]>([]);
+  const [user, setUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState<boolean>(false);
+  const [standaloneLink, setStandaloneLink] = useState<string | null>(null);
+
+  const [showcase, setShowcase] = useState<InspectionRead | null>(null);
   const [inspections, setInspections] = useState<InspectionRead[]>([]);
   const [activeInspectionId, setActiveInspectionId] = useState<string | null>(null);
   const [activeImageId, setActiveImageId] = useState<string | null>(null);
-  const [selectedFinding, setSelectedFinding] = useState<FindingRead | null>(null);
+  const [selectedFindingId, setSelectedFindingId] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("inspect2d");
 
-  const [loading, setLoading] = useState<boolean>(true);
-  const [apiError, setApiError] = useState<string | null>(null);
+  const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [infoToast, setInfoToast] = useState<string | null>(null);
 
-  // Formulário Nova Inspeção
+  // Formulário Nova Vistoria
   const [showNewModal, setShowNewModal] = useState<boolean>(false);
   const [newTitle, setNewTitle] = useState("");
   const [newSiteId, setNewSiteId] = useState("");
   const [newIfcProject, setNewIfcProject] = useState("");
   const [newIfcModel, setNewIfcModel] = useState("");
-  const [newInspector, setNewInspector] = useState("Eng. Lucca Romagnolli");
+  const [newInspector, setNewInspector] = useState("Eng. Inspetor");
 
-  // Formulário Upload & Vínculo BIM
-  const [ifcGuid, setIfcGuid] = useState("");
-  const [storey, setStorey] = useState("");
-  const [spaceName, setSpaceName] = useState("");
+  // Upload & Vínculo BIM
+  const [ifcGuid, setIfcGuid] = useState("3cUahvA8f8gP9xLkQ0mN1B");
+  const [storey, setStorey] = useState("Subsolo 1");
+  const [spaceName, setSpaceName] = useState("Pilar P14");
   const [uploading, setUploading] = useState(false);
 
-  async function loadInitial() {
-    setLoading(true);
-    setApiError(null);
-    try {
-      const [m, t, insps] = await Promise.all([
-        fetchActiveModel(),
-        fetchTaxonomy(),
-        fetchInspections(),
-      ]);
-      setModelInfo(m);
-      setTaxonomy(t.classes);
-      setInspections(insps);
-      if (insps.length > 0) {
-        setActiveInspectionId(insps[0].id);
-        if (insps[0].images.length > 0) {
-          setActiveImageId(insps[0].images[0].id);
-          setSelectedFinding(insps[0].images[0].findings[0] ?? null);
-        }
-      }
-    } catch (err) {
-      setApiError(
-        err instanceof Error
-          ? err.message
-          : "Não foi possível conectar à API FastAPI."
-      );
-    } finally {
-      setLoading(false);
-    }
-  }
-
+  // Constrói o showcase apenas no cliente (usa canvas 2D)
   useEffect(() => {
-    void loadInitial();
+    setShowcase(buildReadOnlyShowcase());
   }, []);
 
-  const activeInspection = inspections.find((i) => i.id === activeInspectionId) ?? null;
-  const activeImage =
+  // Gate de autenticação: somente anexa listeners quando user está autenticado
+  useEffect(() => {
+    let unsubData: (() => void) | null = null;
+    const unsubAuth = onAuthStateChanged(auth, (u) => {
+      unsubData?.();
+      unsubData = null;
+      setUser(u);
+      setAuthReady(true);
+      if (u) {
+        setStandaloneLink(null);
+        setNewInspector(u.displayName || u.email || "Eng. Inspetor");
+        unsubData = subscribeUserInspections(
+          u.uid,
+          (items) => {
+            setInspections(items);
+            setErrorBanner(null);
+          },
+          (err) => setErrorBanner(err.message)
+        );
+      } else {
+        setInspections([]);
+      }
+    });
+    return () => {
+      unsubData?.();
+      unsubAuth();
+    };
+  }, []);
+
+  const displayedInspections = useMemo(() => {
+    if (user && inspections.length > 0) return inspections;
+    return showcase ? [showcase] : [];
+  }, [user, inspections, showcase]);
+
+  const activeInspection =
+    displayedInspections.find((i) => i.id === activeInspectionId) ??
+    displayedInspections[0] ??
+    null;
+
+  const isShowcaseMode = !user || activeInspection?.id === "showcase-demo";
+
+  const activeImage: InspectionImageRead | null =
     activeInspection?.images.find((im) => im.id === activeImageId) ??
     activeInspection?.images[0] ??
     null;
 
-  // Lista global priorizada pela Matriz GUT (ABNT NBR 16747) para a obra ativa
+  const selectedFinding: FindingRead | null =
+    activeImage?.findings.find((f) => f.id === selectedFindingId) ??
+    activeImage?.findings[0] ??
+    null;
+
   const gutRankedFindings = useMemo(() => {
     if (!activeInspection) return [];
     const items: Array<{ image: InspectionImageRead; finding: FindingRead }> = [];
@@ -113,74 +319,122 @@ export function InspectionWorkspace() {
     return items.sort((a, b) => b.finding.gut_score - a.finding.gut_score);
   }, [activeInspection]);
 
+  async function ensureSignedIn(): Promise<User | null> {
+    if (auth.currentUser) return auth.currentUser;
+    const res = await signInWithGooglePopup();
+    if (res.user) {
+      setStandaloneLink(null);
+      setErrorBanner(null);
+      return res.user;
+    }
+    if (res.needsStandaloneBrowser && res.standaloneUrl) {
+      setStandaloneLink(res.standaloneUrl);
+    }
+    if (res.errorMessage) {
+      setErrorBanner(res.errorMessage);
+    }
+    return null;
+  }
+
+  async function handleSignInClick() {
+    setErrorBanner(null);
+    const u = await ensureSignedIn();
+    if (u) {
+      setInfoToast(`Conectado como ${u.displayName || u.email}. Suas vistorias agora são salvas com segurança.`);
+      setTimeout(() => setInfoToast(null), 4000);
+    }
+  }
+
   async function handleCreateInspection(e: React.FormEvent) {
     e.preventDefault();
     if (!newTitle.trim() || !newSiteId.trim()) return;
+    setErrorBanner(null);
+    const u = await ensureSignedIn();
+    if (!u) return;
+
     try {
-      const created = await createInspection({
+      const id = await createInspectionDoc(u.uid, {
         title: newTitle.trim(),
         site_id: newSiteId.trim(),
         ifc_project_id: newIfcProject.trim() || undefined,
         ifc_model_name: newIfcModel.trim() || undefined,
-        inspector_name: newInspector.trim() || "Eng. Inspetor",
+        inspector_name: newInspector.trim() || u.displayName || "Eng. Inspetor",
       });
-      setInspections((prev) => [created, ...prev]);
-      setActiveInspectionId(created.id);
+      setActiveInspectionId(id);
       setActiveImageId(null);
-      setSelectedFinding(null);
+      setSelectedFindingId(null);
       setShowNewModal(false);
       setNewTitle("");
       setNewSiteId("");
       setNewIfcProject("");
       setNewIfcModel("");
+      setInfoToast("Vistoria criada e salva com sucesso.");
+      setTimeout(() => setInfoToast(null), 3500);
     } catch (err) {
-      setApiError(err instanceof Error ? err.message : "Erro ao criar inspeção.");
+      setErrorBanner(err instanceof Error ? err.message : "Erro ao criar vistoria.");
     }
   }
 
   async function handlePhotoUpload(file: File) {
-    if (!activeInspection) return;
-    setUploading(true);
-    setApiError(null);
-    try {
-      const formData = new FormData();
-      formData.append("file", file);
-      if (ifcGuid.trim()) formData.append("ifc_element_guid", ifcGuid.trim());
-      if (storey.trim()) formData.append("storey", storey.trim());
-      if (spaceName.trim()) formData.append("space_name", spaceName.trim());
+    setErrorBanner(null);
+    const u = await ensureSignedIn();
+    if (!u) return;
 
-      const analyzed: InspectionImageRead = await analyzeInspectionPhoto(
-        activeInspection.id,
-        formData
+    setUploading(true);
+    try {
+      let targetInspectionId =
+        activeInspection && activeInspection.id !== "showcase-demo" ? activeInspection.id : null;
+
+      if (!targetInspectionId) {
+        targetInspectionId = await createInspectionDoc(u.uid, {
+          title: "Vistoria Predial — Nova Obra",
+          site_id: `OBRA-${new Date().getFullYear()}-01`,
+          ifc_project_id: "2O2Fr$t4X7Zf8NOew3FNr2",
+          ifc_model_name: "TorreA_Estrutural.ifc",
+          inspector_name: u.displayName || u.email || "Eng. Inspetor",
+        });
+        setActiveInspectionId(targetInspectionId);
+      }
+
+      const analysis = await analyzePhotoInBrowser(file);
+      const { imageId, firstFindingId } = await saveAnalyzedPhotoDocs(
+        u.uid,
+        targetInspectionId,
+        file.name,
+        analysis,
+        {
+          ifcElementGuid: ifcGuid,
+          storey,
+          spaceName,
+        }
       );
-      setInspections((prev) =>
-        prev.map((insp) =>
-          insp.id === activeInspection.id
-            ? { ...insp, images: [analyzed, ...insp.images] }
-            : insp
-        )
-      );
-      setActiveImageId(analyzed.id);
-      setSelectedFinding(analyzed.findings[0] ?? null);
+      setActiveImageId(imageId);
+      setSelectedFindingId(firstFindingId);
       setActiveTab("inspect2d");
+      setInfoToast(`Foto analisada (QC: ${analysis.qcReport.status.toUpperCase()}) e salva na vistoria.`);
+      setTimeout(() => setInfoToast(null), 4000);
     } catch (err) {
-      setApiError(err instanceof Error ? err.message : "Erro ao analisar foto.");
+      setErrorBanner(err instanceof Error ? err.message : "Erro ao analisar e salvar foto.");
     } finally {
       setUploading(false);
     }
   }
 
-  function handleFindingUpdated(updated: FindingRead) {
-    setInspections((prev) =>
-      prev.map((insp) => ({
-        ...insp,
-        images: insp.images.map((im) => ({
-          ...im,
-          findings: im.findings.map((f) => (f.id === updated.id ? updated : f)),
-        })),
-      }))
-    );
-    setSelectedFinding(updated);
+  async function handleReviewSubmit(findingId: string, payload: ReviewSubmitPayload) {
+    setErrorBanner(null);
+    const u = await ensureSignedIn();
+    if (!u) return;
+
+    if (findingId.startsWith("showcase-")) {
+      setErrorBanner(
+        "Você está visualizando o exemplo demonstrativo. Crie uma vistoria ou envie uma foto para salvar revisões reais."
+      );
+      return;
+    }
+
+    await updateFindingReviewDoc(findingId, payload);
+    setInfoToast("Revisão técnica e Matriz GUT salvas com sucesso.");
+    setTimeout(() => setInfoToast(null), 3500);
   }
 
   return (
@@ -194,7 +448,7 @@ export function InspectionWorkspace() {
             </div>
             <div>
               <h1 className="text-sm font-bold tracking-tight">
-                deep-learning-bim · Inspeção Predial de Alta Confiabilidade
+                Deep Learning BIM · Inspeção Predial de Alta Confiabilidade
               </h1>
               <p className="text-[11px] text-slate-300">
                 Segmentação de Patologias, Matriz GUT ABNT NBR 16747 e Visualizador 3D BIM/IFC
@@ -202,17 +456,37 @@ export function InspectionWorkspace() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
-            {modelInfo && (
-              <div className="hidden md:flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-800/80 px-3 py-1.5 text-xs">
-                <ShieldCheck className="h-4 w-4 text-emerald-400" />
-                <span className="font-mono text-slate-200">{modelInfo.model_version}</span>
-                <span className="text-slate-400">|</span>
-                <span className="text-slate-300">{modelInfo.license}</span>
-                <span className="text-slate-400">|</span>
-                <span className="text-slate-300">T={modelInfo.calibration_temperature}</span>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="hidden xl:flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-800/80 px-3 py-1.5 text-xs">
+              <ShieldCheck className="h-4 w-4 text-emerald-400" />
+              <span className="font-mono text-slate-200">RF-DETR-Seg · T=1.15</span>
+            </div>
+
+            {authReady && user ? (
+              <div className="flex items-center gap-2">
+                <span className="hidden sm:inline text-xs text-slate-300 max-w-[160px] truncate">
+                  {user.displayName || user.email}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void signOutUser()}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-2 text-xs font-medium text-slate-200 hover:bg-slate-700"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                  Sair
+                </button>
               </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void handleSignInClick()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-700"
+              >
+                <LogIn className="h-3.5 w-3.5" />
+                Entrar com Google
+              </button>
             )}
+
             <button
               type="button"
               onClick={() => setShowNewModal(true)}
@@ -226,25 +500,52 @@ export function InspectionWorkspace() {
       </header>
 
       {/* Banner de transparência do modelo ativo */}
-      {modelInfo && !modelInfo.is_production_trained && (
-        <div className="border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-900">
-          <div className="mx-auto flex max-w-7xl items-center gap-2">
-            <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
+      <div className="border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-900">
+        <div className="mx-auto flex max-w-7xl items-center gap-2">
+          <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
+          <span>
+            <strong>Transparência de Confiabilidade:</strong> Modo Diagnóstico Preview ativo até o
+            treino GPU da Fase 2 (todos os novos achados exigem revisão técnica). Metas Quality Gate:
+            mAP@50 Mask ≥ 72%, Recall Crítico ≥ 85%, FPR Saudável ≤ 5%, ECE ≤ 0.05.
+          </span>
+        </div>
+      </div>
+
+      {/* Fallback de autenticação em iframe embarcado / popup bloqueado */}
+      {standaloneLink && (
+        <div className="mx-auto mt-3 w-full max-w-7xl px-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 text-xs text-blue-900">
             <span>
-              <strong>Transparência de Confiabilidade:</strong> {modelInfo.notice} Metas Quality Gate:
-              mAP@50 Mask ≥ {(modelInfo.quality_gate_targets.min_map50_mask * 100).toFixed(0)}%,
-              Recall Crítico ≥ {(modelInfo.quality_gate_targets.min_critical_recall * 100).toFixed(0)}%,
-              FPR Saudável ≤ {(modelInfo.quality_gate_targets.max_healthy_fpr * 100).toFixed(0)}%,
-              ECE ≤ {modelInfo.quality_gate_targets.max_ece}.
+              O login do Google precisa ser concluído em uma janela completa do navegador.
             </span>
+            <a
+              href={standaloneLink}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-3 py-1.5 font-semibold text-white hover:bg-blue-700"
+            >
+              <ExternalLink className="h-3.5 w-3.5" />
+              Open in Browser to Sign In
+            </a>
           </div>
         </div>
       )}
 
-      {apiError && (
-        <div className="mx-auto mt-4 w-full max-w-7xl px-4">
-          <div className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800">
-            <strong>Erro de conexão/API:</strong> {apiError}
+      {infoToast && (
+        <div className="mx-auto mt-3 w-full max-w-7xl px-4">
+          <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs text-emerald-800">
+            {infoToast}
+          </div>
+        </div>
+      )}
+
+      {errorBanner && (
+        <div className="mx-auto mt-3 w-full max-w-7xl px-4">
+          <div
+            role="alert"
+            className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800"
+          >
+            <strong>Aviso:</strong> {errorBanner}
           </div>
         </div>
       )}
@@ -259,59 +560,52 @@ export function InspectionWorkspace() {
                 <Building2 className="h-4 w-4 text-slate-400" />
                 Vistorias / Obras
               </h2>
-              <span className="text-xs text-slate-400">{inspections.length}</span>
+              <span className="text-xs text-slate-400">{displayedInspections.length}</span>
             </div>
 
-            {loading ? (
-              <p className="text-xs text-slate-500 py-4 text-center">Carregando vistorias...</p>
-            ) : inspections.length === 0 ? (
-              <div className="rounded-lg border border-dashed border-slate-200 p-4 text-center">
-                <p className="text-xs text-slate-600 mb-2">Nenhuma vistoria cadastrada.</p>
-                <button
-                  type="button"
-                  onClick={() => setShowNewModal(true)}
-                  className="rounded-md bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
-                >
-                  Criar primeira vistoria
-                </button>
-              </div>
-            ) : (
-              <div className="space-y-2">
-                {inspections.map((insp) => {
-                  const selected = insp.id === activeInspection?.id;
-                  return (
-                    <button
-                      key={insp.id}
-                      type="button"
-                      onClick={() => {
-                        setActiveInspectionId(insp.id);
-                        const firstImg = insp.images[0] ?? null;
-                        setActiveImageId(firstImg?.id ?? null);
-                        setSelectedFinding(firstImg?.findings[0] ?? null);
-                      }}
-                      className={`w-full rounded-lg border p-3 text-left transition ${
-                        selected
-                          ? "border-blue-500 bg-blue-50/60"
-                          : "border-slate-200 hover:bg-slate-50"
-                      }`}
-                    >
-                      <p className="text-xs font-semibold text-slate-900">{insp.title}</p>
-                      <p className="mt-0.5 text-[11px] text-slate-500 font-mono">
-                        site_id: {insp.site_id}
-                      </p>
-                      <div className="mt-1.5 flex items-center justify-between text-[11px] text-slate-500">
-                        <span>{insp.images.length} fotos</span>
-                        {insp.ifc_model_name && (
-                          <span className="truncate max-w-[110px] text-blue-700 font-medium">
-                            IFC vinculado
-                          </span>
-                        )}
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
+            {isShowcaseMode && (
+              <p className="mb-2.5 rounded-md bg-blue-50 px-2.5 py-2 text-[11px] text-blue-900 border border-blue-100">
+                {user
+                  ? "Você ainda não criou uma vistoria própria — clique em Nova Vistoria para começar."
+                  : "Visualizando obra demonstrativa. Clique em Entrar com Google para salvar suas próprias vistorias."}
+              </p>
             )}
+
+            <div className="space-y-2">
+              {displayedInspections.map((insp) => {
+                const selected = insp.id === activeInspection?.id;
+                return (
+                  <button
+                    key={insp.id}
+                    type="button"
+                    onClick={() => {
+                      setActiveInspectionId(insp.id);
+                      const firstImg = insp.images[0] ?? null;
+                      setActiveImageId(firstImg?.id ?? null);
+                      setSelectedFindingId(firstImg?.findings[0]?.id ?? null);
+                    }}
+                    className={`w-full rounded-lg border p-3 text-left transition ${
+                      selected
+                        ? "border-blue-500 bg-blue-50/60"
+                        : "border-slate-200 hover:bg-slate-50"
+                    }`}
+                  >
+                    <p className="text-xs font-semibold text-slate-900">{insp.title}</p>
+                    <p className="mt-0.5 text-[11px] text-slate-500 font-mono">
+                      site_id: {insp.site_id}
+                    </p>
+                    <div className="mt-1.5 flex items-center justify-between text-[11px] text-slate-500">
+                      <span>{insp.images.length} fotos</span>
+                      {insp.ifc_model_name && (
+                        <span className="truncate max-w-[110px] text-blue-700 font-medium">
+                          IFC vinculado
+                        </span>
+                      )}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           {/* Card de Exportação BCF */}
@@ -324,38 +618,21 @@ export function InspectionWorkspace() {
                 Exporte os achados priorizados pela Matriz GUT (NBR 16747) com vínculo de GUID IFC
                 para Revit, Navisworks ou BIMcollab.
               </p>
-              <a
-                href={getBcfExportUrl(activeInspection.id)}
+              <button
+                type="button"
+                onClick={() => void downloadInspectionBcfZip(activeInspection)}
                 className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-800"
               >
                 <Download className="h-4 w-4" />
                 Baixar Pacote .bcfzip
-              </a>
+              </button>
             </div>
           )}
         </aside>
 
         {/* Área Principal */}
         <section className="lg:col-span-9 space-y-4">
-          {!activeInspection ? (
-            <div className="rounded-xl border border-dashed border-slate-300 bg-white p-10 text-center">
-              <h2 className="text-base font-semibold text-slate-900">
-                Pronto para iniciar sua vistoria técnica
-              </h2>
-              <p className="mt-1 text-xs text-slate-600 max-w-md mx-auto">
-                Crie uma vistoria identificando o código da obra (<code>site_id</code>) — essencial
-                para manter o split anti-leakage quando as revisões alimentarem o treino no Google Drive.
-              </p>
-              <button
-                type="button"
-                onClick={() => setShowNewModal(true)}
-                className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700"
-              >
-                <Plus className="h-4 w-4" />
-                Criar Nova Vistoria
-              </button>
-            </div>
-          ) : (
+          {activeInspection && (
             <>
               {/* Painel de Captura / Upload + Metadados BIM + Navegação de Abas */}
               <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm space-y-3">
@@ -412,6 +689,7 @@ export function InspectionWorkspace() {
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-4">
                   <input
                     type="text"
+                    maxLength={64}
                     placeholder="IFC Element GUID (clique no 3D)"
                     value={ifcGuid}
                     onChange={(e) => setIfcGuid(e.target.value)}
@@ -419,6 +697,7 @@ export function InspectionWorkspace() {
                   />
                   <input
                     type="text"
+                    maxLength={120}
                     placeholder="Pavimento (ex.: Subsolo 1)"
                     value={storey}
                     onChange={(e) => setStorey(e.target.value)}
@@ -426,6 +705,7 @@ export function InspectionWorkspace() {
                   />
                   <input
                     type="text"
+                    maxLength={120}
                     placeholder="Ambiente (ex.: Pilar P14)"
                     value={spaceName}
                     onChange={(e) => setSpaceName(e.target.value)}
@@ -455,7 +735,7 @@ export function InspectionWorkspace() {
                   </label>
                 </div>
 
-                {/* Mini galeria de fotos da vistoria */}
+                {/* Mini galeria de fotos */}
                 {activeInspection.images.length > 0 && activeTab === "inspect2d" && (
                   <div className="flex items-center gap-2 overflow-x-auto pb-1">
                     {activeInspection.images.map((img) => {
@@ -466,7 +746,7 @@ export function InspectionWorkspace() {
                           type="button"
                           onClick={() => {
                             setActiveImageId(img.id);
-                            setSelectedFinding(img.findings[0] ?? null);
+                            setSelectedFindingId(img.findings[0]?.id ?? null);
                           }}
                           className={`shrink-0 rounded-md border px-2.5 py-1.5 text-left text-xs ${
                             active
@@ -498,15 +778,13 @@ export function InspectionWorkspace() {
                 />
               ) : activeTab === "gut" ? (
                 <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm space-y-3">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <h3 className="text-sm font-bold text-slate-900">
-                        Priorização de Manutenção — Matriz GUT (ABNT NBR 16747)
-                      </h3>
-                      <p className="text-xs text-slate-500">
-                        Ordenação automática por maior pontuação G × U × T. Clique em uma linha para auditar na foto.
-                      </p>
-                    </div>
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900">
+                      Priorização de Manutenção — Matriz GUT (ABNT NBR 16747)
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      Ordenação automática por maior pontuação G × U × T. Clique em uma linha para auditar na foto.
+                    </p>
                   </div>
 
                   {gutRankedFindings.length === 0 ? (
@@ -532,7 +810,7 @@ export function InspectionWorkspace() {
                               key={finding.id}
                               onClick={() => {
                                 setActiveImageId(image.id);
-                                setSelectedFinding(finding);
+                                setSelectedFindingId(finding.id);
                                 setActiveTab("inspect2d");
                               }}
                               className="cursor-pointer hover:bg-blue-50/50"
@@ -586,24 +864,27 @@ export function InspectionWorkspace() {
                     <MaskCanvas
                       image={activeImage}
                       selectedFindingId={selectedFinding?.id ?? null}
-                      onSelectFinding={(f) => setSelectedFinding(f)}
+                      onSelectFinding={(f) => setSelectedFindingId(f.id)}
                     />
                   </div>
                   <div className="xl:col-span-4">
                     <ReviewPanel
                       findings={activeImage.findings}
                       selectedFinding={selectedFinding}
-                      taxonomy={taxonomy}
-                      defaultReviewerName={activeInspection.inspector_name}
-                      onSelectFinding={(f) => setSelectedFinding(f)}
-                      onFindingUpdated={handleFindingUpdated}
+                      taxonomy={OFFICIAL_TAXONOMY}
+                      defaultReviewerName={
+                        user?.displayName || activeInspection.inspector_name || "Eng. Inspetor"
+                      }
+                      onSelectFinding={(f) => setSelectedFindingId(f.id)}
+                      onSubmitReview={handleReviewSubmit}
                     />
                   </div>
                 </div>
               ) : (
                 <div className="rounded-xl border border-dashed border-slate-300 bg-white p-10 text-center text-xs text-slate-500">
                   <Upload className="mx-auto mb-2 h-6 w-6 text-slate-400" />
-                  Envie uma foto da vistoria acima ou clique em <strong>Visualizador 3D BIM/IFC</strong> para selecionar um elemento estrutural antes de fotografar.
+                  Envie uma foto da vistoria acima ou abra o{" "}
+                  <strong>Visualizador 3D BIM/IFC</strong> para selecionar um elemento estrutural.
                 </div>
               )}
             </>
@@ -623,6 +904,8 @@ export function InspectionWorkspace() {
               Título da Vistoria *
               <input
                 required
+                minLength={3}
+                maxLength={200}
                 value={newTitle}
                 onChange={(e) => setNewTitle(e.target.value)}
                 placeholder="Ex.: Vistoria Estrutural e Fachada — Torre A"
@@ -630,9 +913,11 @@ export function InspectionWorkspace() {
               />
             </label>
             <label className="block text-xs font-medium text-slate-700">
-              Identificador da Obra (`site_id`, usado no anti-leakage) *
+              Identificador da Obra (site_id) *
               <input
                 required
+                minLength={2}
+                maxLength={120}
                 value={newSiteId}
                 onChange={(e) => setNewSiteId(e.target.value)}
                 placeholder="Ex.: OBRA-SP-2026-TORRE-A"
@@ -643,6 +928,7 @@ export function InspectionWorkspace() {
               <label className="block text-xs font-medium text-slate-700">
                 IFC Project ID (opcional)
                 <input
+                  maxLength={120}
                   value={newIfcProject}
                   onChange={(e) => setNewIfcProject(e.target.value)}
                   placeholder="2O2Fr$t4X7Zf8NOew3FNr2"
@@ -652,6 +938,7 @@ export function InspectionWorkspace() {
               <label className="block text-xs font-medium text-slate-700">
                 Modelo IFC (opcional)
                 <input
+                  maxLength={200}
                   value={newIfcModel}
                   onChange={(e) => setNewIfcModel(e.target.value)}
                   placeholder="TorreA_Estrutural.ifc"
@@ -662,6 +949,9 @@ export function InspectionWorkspace() {
             <label className="block text-xs font-medium text-slate-700">
               Inspetor Responsável
               <input
+                required
+                minLength={2}
+                maxLength={120}
                 value={newInspector}
                 onChange={(e) => setNewInspector(e.target.value)}
                 className="mt-1 w-full rounded-md border border-slate-200 px-3 py-2 text-xs"

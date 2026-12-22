@@ -131,7 +131,11 @@ export function MaskCanvas({ image, selectedFindingId, onSelectFinding }: MaskCa
       <div className="relative w-full overflow-hidden rounded-lg border border-slate-200 bg-slate-950">
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img
-          src={resolveImageUrl(image.image_url)}
+          src={
+            image.image_url.startsWith("data:") || image.image_url.startsWith("http")
+              ? image.image_url
+              : resolveImageUrl(image.image_url)
+          }
           alt={image.filename}
           className="block w-full h-auto max-h-[560px] object-contain mx-auto select-none"
         />

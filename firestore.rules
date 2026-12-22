@@ -1,0 +1,242 @@
+rules_version = '2';
+
+// Assumed Data Model:
+// 1. Collection inspections/{inspectionId}:
+//    - ownerId: string (required, immutable, == request.auth.uid, size 1..128)
+//    - title: string (required, size 3..200)
+//    - siteId: string (required, size 2..120)
+//    - ifcProjectId: string (required, size 0..120)
+//    - ifcModelName: string (required, size 0..200)
+//    - inspectorName: string (required, size 2..120)
+//    - status: string (required, enum: 'open' | 'closed')
+//    - createdAt: timestamp (required, immutable)
+//    - updatedAt: timestamp (required)
+//
+// 2. Collection inspection_images/{imageId}:
+//    - ownerId: string (required, immutable, == request.auth.uid, size 1..128)
+//    - inspectionId: string (required, immutable, exists in inspections owned by caller, size 1..128)
+//    - filename: string (required, size 1..255)
+//    - imageDataUrl: string (required, size 1..380000, data:image/ prefix)
+//    - width, height: number (required, 1..20000)
+//    - qcStatus: string (required, enum: 'pass' | 'warn' | 'fail')
+//    - laplacianVariance: number (required, >= 0, <= 1000000)
+//    - meanBrightness: number (required, 0..255)
+//    - qualityScore: number (required, 0..1)
+//    - qcFlags, qcRecommendations: list (required, size <= 10)
+//    - modelVersion: string (required, immutable, size 1..120)
+//    - modelMode: string (required, immutable, size 1..64)
+//    - ifcElementGuid: string (required, size 0..64)
+//    - storey: string (required, size 0..120)
+//    - spaceName: string (required, size 0..120)
+//    - createdAt: timestamp (required, immutable)
+//
+// 3. Collection pathology_findings/{findingId}:
+//    - ownerId: string (required, immutable, == request.auth.uid, size 1..128)
+//    - inspectionId, imageId: string (required, immutable, parent docs owned by caller)
+//    - classCode, labelPt, groupName, severity, colorHex, polygonNormJson, maskAreaRatio,
+//      confidenceRaw, confidenceCalibrated, decisionZone, modelVersion (required, bounded)
+//    - criticalityNbr16747, pathologyOrigin, gutGravity (1..5), gutUrgency (1..5),
+//      gutTendency (1..5), gutScore (== G * U * T), recommendedAction (required, bounded)
+//    - reviewStatus, correctedClassCode, reviewerName, reviewerNotes,
+//      eligibleForActiveLearning, createdAt (immutable), updatedAt (required)
+//
+// Access Matrix:
+// - inspections: get/list/delete: owner (resource.data.ownerId == request.auth.uid);
+//   create: owner (request.resource.data.ownerId == request.auth.uid, status == 'open');
+//   update: owner (ownerId, createdAt immutable)
+// - inspection_images: get/list/delete: owner;
+//   create: owner + parent inspection exists & owned by caller;
+//   update: owner (ownerId, inspectionId, createdAt, modelVersion, modelMode immutable)
+// - pathology_findings: get/list/delete: owner;
+//   create: owner + parent inspection & image exist, owned by caller & image belongs to inspection;
+//   update: owner (ownerId, inspectionId, imageId, createdAt, modelVersion, confidenceRaw,
+//   confidenceCalibrated, decisionZone, maskAreaRatio immutable)
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isDocOwner() {
+      return isAuthenticated() && resource.data.ownerId == request.auth.uid;
+    }
+
+    function isCreatingOwnDoc() {
+      return isAuthenticated() && request.resource.data.ownerId == request.auth.uid;
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidNumber(val, minVal, maxVal) {
+      return val is number && val >= minVal && val <= maxVal;
+    }
+
+    function isValidIntRange(val, minVal, maxVal) {
+      return val is int && val >= minVal && val <= maxVal;
+    }
+
+    function isValidInspection(data) {
+      return data.keys().hasAll([
+          'ownerId', 'title', 'siteId', 'ifcProjectId', 'ifcModelName',
+          'inspectorName', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'title', 'siteId', 'ifcProjectId', 'ifcModelName',
+          'inspectorName', 'status', 'createdAt', 'updatedAt'
+        ])
+        && isValidString(data.ownerId, 1, 128)
+        && isValidString(data.title, 3, 200)
+        && isValidString(data.siteId, 2, 120)
+        && isValidString(data.ifcProjectId, 0, 120)
+        && isValidString(data.ifcModelName, 0, 200)
+        && isValidString(data.inspectorName, 2, 120)
+        && data.status in ['open', 'closed']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInspectionImage(data) {
+      return data.keys().hasAll([
+          'ownerId', 'inspectionId', 'filename', 'imageDataUrl', 'width', 'height',
+          'qcStatus', 'laplacianVariance', 'meanBrightness', 'qualityScore',
+          'qcFlags', 'qcRecommendations', 'modelVersion', 'modelMode',
+          'ifcElementGuid', 'storey', 'spaceName', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'inspectionId', 'filename', 'imageDataUrl', 'width', 'height',
+          'qcStatus', 'laplacianVariance', 'meanBrightness', 'qualityScore',
+          'qcFlags', 'qcRecommendations', 'modelVersion', 'modelMode',
+          'ifcElementGuid', 'storey', 'spaceName', 'createdAt'
+        ])
+        && isValidString(data.ownerId, 1, 128)
+        && isValidString(data.inspectionId, 1, 128)
+        && isValidString(data.filename, 1, 255)
+        && isValidString(data.imageDataUrl, 1, 380000)
+        && data.imageDataUrl.matches('^data:image/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$')
+        && isValidNumber(data.width, 1, 20000)
+        && isValidNumber(data.height, 1, 20000)
+        && data.qcStatus in ['pass', 'warn', 'fail']
+        && isValidNumber(data.laplacianVariance, 0, 1000000)
+        && isValidNumber(data.meanBrightness, 0, 255)
+        && isValidNumber(data.qualityScore, 0, 1)
+        && data.qcFlags is list && data.qcFlags.size() <= 10
+        && data.qcRecommendations is list && data.qcRecommendations.size() <= 10
+        && isValidString(data.modelVersion, 1, 120)
+        && isValidString(data.modelMode, 1, 64)
+        && isValidString(data.ifcElementGuid, 0, 64)
+        && isValidString(data.storey, 0, 120)
+        && isValidString(data.spaceName, 0, 120)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidPathologyFinding(data) {
+      return data.keys().hasAll([
+          'ownerId', 'inspectionId', 'imageId', 'classCode', 'labelPt', 'groupName',
+          'severity', 'colorHex', 'polygonNormJson', 'maskAreaRatio',
+          'confidenceRaw', 'confidenceCalibrated', 'decisionZone', 'modelVersion',
+          'criticalityNbr16747', 'pathologyOrigin', 'gutGravity', 'gutUrgency',
+          'gutTendency', 'gutScore', 'recommendedAction', 'reviewStatus',
+          'correctedClassCode', 'reviewerName', 'reviewerNotes',
+          'eligibleForActiveLearning', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'inspectionId', 'imageId', 'classCode', 'labelPt', 'groupName',
+          'severity', 'colorHex', 'polygonNormJson', 'maskAreaRatio',
+          'confidenceRaw', 'confidenceCalibrated', 'decisionZone', 'modelVersion',
+          'criticalityNbr16747', 'pathologyOrigin', 'gutGravity', 'gutUrgency',
+          'gutTendency', 'gutScore', 'recommendedAction', 'reviewStatus',
+          'correctedClassCode', 'reviewerName', 'reviewerNotes',
+          'eligibleForActiveLearning', 'createdAt', 'updatedAt'
+        ])
+        && isValidString(data.ownerId, 1, 128)
+        && isValidString(data.inspectionId, 1, 128)
+        && isValidString(data.imageId, 1, 128)
+        && isValidString(data.classCode, 2, 80)
+        && isValidString(data.labelPt, 2, 160)
+        && isValidString(data.groupName, 2, 80)
+        && data.severity in ['low', 'medium', 'high', 'critical']
+        && data.colorHex is string && data.colorHex.matches('^#[0-9A-Fa-f]{6}$')
+        && isValidString(data.polygonNormJson, 2, 8000)
+        && isValidNumber(data.maskAreaRatio, 0, 1)
+        && isValidNumber(data.confidenceRaw, 0, 1)
+        && isValidNumber(data.confidenceCalibrated, 0, 1)
+        && data.decisionZone in ['confirmed', 'needs_review', 'rejected']
+        && isValidString(data.modelVersion, 1, 120)
+        && data.criticalityNbr16747 in ['critico', 'regular', 'minimo']
+        && data.pathologyOrigin in ['endogena', 'exogena', 'natural', 'funcional']
+        && isValidIntRange(data.gutGravity, 1, 5)
+        && isValidIntRange(data.gutUrgency, 1, 5)
+        && isValidIntRange(data.gutTendency, 1, 5)
+        && isValidIntRange(data.gutScore, 1, 125)
+        && data.gutScore == data.gutGravity * data.gutUrgency * data.gutTendency
+        && isValidString(data.recommendedAction, 0, 600)
+        && data.reviewStatus in ['pending', 'approved', 'reclassified', 'false_positive']
+        && isValidString(data.correctedClassCode, 0, 80)
+        && isValidString(data.reviewerName, 0, 120)
+        && isValidString(data.reviewerNotes, 0, 2000)
+        && data.eligibleForActiveLearning is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function ownsInspection(inspectionId) {
+      return exists(/databases/$(database)/documents/inspections/$(inspectionId))
+        && get(/databases/$(database)/documents/inspections/$(inspectionId)).data.ownerId == request.auth.uid;
+    }
+
+    function ownsImageInInspection(imageId, inspectionId) {
+      return exists(/databases/$(database)/documents/inspection_images/$(imageId))
+        && get(/databases/$(database)/documents/inspection_images/$(imageId)).data.ownerId == request.auth.uid
+        && get(/databases/$(database)/documents/inspection_images/$(imageId)).data.inspectionId == inspectionId;
+    }
+
+    match /inspections/{inspectionId} {
+      allow get, list: if isDocOwner();
+      allow create: if isCreatingOwnDoc()
+        && isValidInspection(request.resource.data)
+        && request.resource.data.status == 'open';
+      allow update: if isDocOwner()
+        && isValidInspection(request.resource.data)
+        && areImmutableFieldsUnchanged(['ownerId', 'createdAt']);
+      allow delete: if isDocOwner();
+    }
+
+    match /inspection_images/{imageId} {
+      allow get, list: if isDocOwner();
+      allow create: if isCreatingOwnDoc()
+        && isValidInspectionImage(request.resource.data)
+        && ownsInspection(request.resource.data.inspectionId);
+      allow update: if isDocOwner()
+        && isValidInspectionImage(request.resource.data)
+        && areImmutableFieldsUnchanged(['ownerId', 'inspectionId', 'createdAt', 'modelVersion', 'modelMode']);
+      allow delete: if isDocOwner();
+    }
+
+    match /pathology_findings/{findingId} {
+      allow get, list: if isDocOwner();
+      allow create: if isCreatingOwnDoc()
+        && isValidPathologyFinding(request.resource.data)
+        && ownsInspection(request.resource.data.inspectionId)
+        && ownsImageInInspection(request.resource.data.imageId, request.resource.data.inspectionId);
+      allow update: if isDocOwner()
+        && isValidPathologyFinding(request.resource.data)
+        && areImmutableFieldsUnchanged([
+          'ownerId', 'inspectionId', 'imageId', 'createdAt',
+          'modelVersion', 'confidenceRaw', 'confidenceCalibrated',
+          'decisionZone', 'maskAreaRatio'
+        ]);
+      allow delete: if isDocOwner();
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -1,0 +1,138 @@
+{
+  "entities": {
+    "Inspection": {
+      "title": "Inspection",
+      "description": "Vistoria predial vinculada a uma obra (siteId) e opcionalmente a um modelo BIM/IFC.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "siteId": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "ifcProjectId": { "type": "string", "maxLength": 120 },
+        "ifcModelName": { "type": "string", "maxLength": 200 },
+        "inspectorName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "status": { "type": "string", "enum": ["open", "closed"] },
+        "createdAt": { "type": "string", "format": "timestamp" },
+        "updatedAt": { "type": "string", "format": "timestamp" }
+      },
+      "required": ["ownerId", "title", "siteId", "inspectorName", "status", "createdAt", "updatedAt"]
+    },
+    "InspectionImage": {
+      "title": "InspectionImage",
+      "description": "Foto de vistoria com relatório Pre-flight QC e vínculo BIM/IFC.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "inspectionId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "filename": { "type": "string", "minLength": 1, "maxLength": 255 },
+        "imageDataUrl": { "type": "string", "minLength": 1, "maxLength": 380000 },
+        "width": { "type": "number", "minimum": 1, "maximum": 20000 },
+        "height": { "type": "number", "minimum": 1, "maximum": 20000 },
+        "qcStatus": { "type": "string", "enum": ["pass", "warn", "fail"] },
+        "laplacianVariance": { "type": "number", "minimum": 0 },
+        "meanBrightness": { "type": "number", "minimum": 0, "maximum": 255 },
+        "qualityScore": { "type": "number", "minimum": 0, "maximum": 1 },
+        "qcFlags": { "type": "array", "maxItems": 10 },
+        "qcRecommendations": { "type": "array", "maxItems": 10 },
+        "modelVersion": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "modelMode": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "ifcElementGuid": { "type": "string", "maxLength": 64 },
+        "storey": { "type": "string", "maxLength": 120 },
+        "spaceName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "timestamp" }
+      },
+      "required": [
+        "ownerId",
+        "inspectionId",
+        "filename",
+        "imageDataUrl",
+        "width",
+        "height",
+        "qcStatus",
+        "laplacianVariance",
+        "meanBrightness",
+        "qualityScore",
+        "qcFlags",
+        "qcRecommendations",
+        "modelVersion",
+        "modelMode",
+        "createdAt"
+      ]
+    },
+    "PathologyFinding": {
+      "title": "PathologyFinding",
+      "description": "Patologia segmentada com confiança calibrada, Matriz GUT (ABNT NBR 16747) e revisão HITL.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "inspectionId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "imageId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "classCode": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "labelPt": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "groupName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "severity": { "type": "string", "enum": ["low", "medium", "high", "critical"] },
+        "colorHex": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+        "polygonNormJson": { "type": "string", "minLength": 2, "maxLength": 8000 },
+        "maskAreaRatio": { "type": "number", "minimum": 0, "maximum": 1 },
+        "confidenceRaw": { "type": "number", "minimum": 0, "maximum": 1 },
+        "confidenceCalibrated": { "type": "number", "minimum": 0, "maximum": 1 },
+        "decisionZone": { "type": "string", "enum": ["confirmed", "needs_review", "rejected"] },
+        "modelVersion": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "criticalityNbr16747": { "type": "string", "enum": ["critico", "regular", "minimo"] },
+        "pathologyOrigin": { "type": "string", "enum": ["endogena", "exogena", "natural", "funcional"] },
+        "gutGravity": { "type": "number", "minimum": 1, "maximum": 5 },
+        "gutUrgency": { "type": "number", "minimum": 1, "maximum": 5 },
+        "gutTendency": { "type": "number", "minimum": 1, "maximum": 5 },
+        "gutScore": { "type": "number", "minimum": 1, "maximum": 125 },
+        "recommendedAction": { "type": "string", "maxLength": 600 },
+        "reviewStatus": { "type": "string", "enum": ["pending", "approved", "reclassified", "false_positive"] },
+        "correctedClassCode": { "type": "string", "maxLength": 80 },
+        "reviewerName": { "type": "string", "maxLength": 120 },
+        "reviewerNotes": { "type": "string", "maxLength": 2000 },
+        "eligibleForActiveLearning": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "timestamp" },
+        "updatedAt": { "type": "string", "format": "timestamp" }
+      },
+      "required": [
+        "ownerId",
+        "inspectionId",
+        "imageId",
+        "classCode",
+        "labelPt",
+        "groupName",
+        "severity",
+        "colorHex",
+        "polygonNormJson",
+        "maskAreaRatio",
+        "confidenceRaw",
+        "confidenceCalibrated",
+        "decisionZone",
+        "modelVersion",
+        "criticalityNbr16747",
+        "pathologyOrigin",
+        "gutGravity",
+        "gutUrgency",
+        "gutTendency",
+        "gutScore",
+        "reviewStatus",
+        "eligibleForActiveLearning",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/inspections/{inspectionId}": {
+      "schema": "Inspection",
+      "description": "Vistorias prediais privadas por engenheiro autenticado (ownerId)."
+    },
+    "/inspection_images/{imageId}": {
+      "schema": "InspectionImage",
+      "description": "Fotos de vistoria vinculadas à inspeção e a elementos IFC."
+    },
+    "/pathology_findings/{findingId}": {
+      "schema": "PathologyFinding",
+      "description": "Achados de patologia com Matriz GUT ABNT NBR 16747 e revisão HITL."
+    }
+  }
+}
