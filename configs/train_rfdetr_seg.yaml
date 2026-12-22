@@ -8,8 +8,8 @@ dataset:
   coco_root: "data/nvme_cache/v1.0.0"
   train_split: "train"
   val_split: "val"
-  test_split: "golden_test"
-  hard_negative_ratio_min: 0.15
+  test_split: "test"
+  hard_negative_ratio_min: 0.10
 
 training:
   epochs: 60

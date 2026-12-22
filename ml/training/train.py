@@ -4,17 +4,20 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import random
 import shutil
 import warnings
 from abc import ABC, abstractmethod
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
 from ml.data_engine.coco_validator import validate_coco_dataset
 from ml.data_engine.taxonomy import TaxonomyConfig, load_taxonomy
+from ml.export.onnx_export import write_onnx_bundle_metadata
 from ml.training.config import TrainConfig, load_train_config
 
 
@@ -29,6 +32,103 @@ def set_deterministic_seed(seed: int) -> None:
             torch.cuda.manual_seed_all(seed)
     except ImportError:
         pass
+
+
+def prepare_rfdetr_coco_layout(
+    curated_dir: Path,
+    rfdetr_dir: Path,
+    taxonomy: TaxonomyConfig,
+    train_split: str = "train",
+    val_split: str = "val",
+    test_split: str = "test",
+) -> dict[str, Any]:
+    """Converte o layout curado (`curated/v1.0.0/{images,train.json,val.json,test.json}`)
+    para o layout COCO exigido pelo `rfdetr` (`train/_annotations.coco.json`, `valid/_annotations.coco.json`,
+    `test/_annotations.coco.json`), remapeando category IDs de forma contígua (0..N-1) e
+    gravando `rfdetr_class_map.json` para paridade 1:1 com a exportação ONNX.
+    """
+    images_src_dir = curated_dir / "images"
+    sorted_classes = sorted(taxonomy.classes, key=lambda c: c.id)
+    old_to_zero_id = {cls.id: idx for idx, cls in enumerate(sorted_classes)}
+    rfdetr_categories = [
+        {"id": idx, "name": cls.code, "supercategory": cls.group}
+        for idx, cls in enumerate(sorted_classes)
+    ]
+
+    split_mapping = [
+        (train_split, "train"),
+        (val_split, "valid"),
+        (test_split, "test"),
+    ]
+
+    summary: dict[str, Any] = {
+        "rfdetr_dir": str(rfdetr_dir),
+        "class_codes_ordered": [cls.code for cls in sorted_classes],
+        "splits": {},
+    }
+
+    rfdetr_dir.mkdir(parents=True, exist_ok=True)
+    for src_name, dst_name in split_mapping:
+        src_json = curated_dir / f"{src_name}.json"
+        if not src_json.exists():
+            continue
+
+        coco = json.loads(src_json.read_text(encoding="utf-8"))
+        split_out = rfdetr_dir / dst_name
+        split_out.mkdir(parents=True, exist_ok=True)
+
+        remapped_images: list[dict[str, Any]] = []
+        valid_img_ids: set[int] = set()
+        for img in coco.get("images", []):
+            fname = Path(str(img["file_name"])).name
+            src_img = images_src_dir / fname
+            if not src_img.exists():
+                src_img = curated_dir / str(img["file_name"])
+            if not src_img.exists():
+                continue
+
+            dst_img = split_out / fname
+            if not dst_img.exists():
+                try:
+                    os.symlink(src_img.resolve(), dst_img)
+                except OSError:
+                    shutil.copy2(src_img, dst_img)
+
+            new_img = dict(img)
+            new_img["file_name"] = fname
+            remapped_images.append(new_img)
+            valid_img_ids.add(int(img["id"]))
+
+        remapped_anns: list[dict[str, Any]] = []
+        for ann in coco.get("annotations", []):
+            if int(ann["image_id"]) not in valid_img_ids:
+                continue
+            old_cat = int(ann["category_id"])
+            if old_cat not in old_to_zero_id:
+                continue
+            new_ann = dict(ann)
+            new_ann["category_id"] = old_to_zero_id[old_cat]
+            remapped_anns.append(new_ann)
+
+        out_coco = {
+            "info": coco.get("info", {}),
+            "licenses": coco.get("licenses", []),
+            "categories": rfdetr_categories,
+            "images": remapped_images,
+            "annotations": remapped_anns,
+        }
+        (split_out / "_annotations.coco.json").write_text(
+            json.dumps(out_coco, indent=2, ensure_ascii=False), encoding="utf-8"
+        )
+        summary["splits"][dst_name] = {
+            "images": len(remapped_images),
+            "annotations": len(remapped_anns),
+        }
+
+    (rfdetr_dir / "rfdetr_class_map.json").write_text(
+        json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8"
+    )
+    return summary
 
 
 class SegmentationTrainerAdapter(ABC):
@@ -51,14 +151,26 @@ class RFDETRSegAdapter(SegmentationTrainerAdapter):
             from rfdetr import RFDETRSegMedium  # type: ignore[import-not-found]
         except ImportError as exc:
             raise RuntimeError(
-                "Pacote 'rfdetr' não instalado. Instale o grupo de treino GPU: "
-                "uv pip install -e '.[train]'"
+                "Pacote 'rfdetr[train,onnx]' não instalado. Instale o grupo de treino GPU: "
+                "pip install -e '.[train]'"
             ) from exc
 
+        coco_root = Path(config.dataset.coco_root)
+        rfdetr_dataset_dir = coco_root / "rfdetr_coco"
+        if not (rfdetr_dataset_dir / "train" / "_annotations.coco.json").exists():
+            prepare_rfdetr_coco_layout(
+                curated_dir=coco_root,
+                rfdetr_dir=rfdetr_dataset_dir,
+                taxonomy=taxonomy,
+                train_split=config.dataset.train_split,
+                val_split=config.dataset.val_split,
+                test_split=config.dataset.test_split,
+            )
+
         output_dir.mkdir(parents=True, exist_ok=True)
-        model = RFDETRSegMedium()
+        model = RFDETRSegMedium(resolution=config.training.image_size)
         model.train(
-            dataset_dir=config.dataset.coco_root,
+            dataset_dir=str(rfdetr_dataset_dir),
             epochs=config.training.epochs,
             batch_size=config.training.batch_size,
             grad_accum_steps=config.training.grad_accum_steps,
@@ -69,10 +181,59 @@ class RFDETRSegAdapter(SegmentationTrainerAdapter):
             use_ema=config.training.use_ema,
             output_dir=str(output_dir),
         )
-        best_ckpt = output_dir / "checkpoint_best_ema.pth"
-        if not best_ckpt.exists():
-            best_ckpt = output_dir / "checkpoint_best_total.pth"
-        return best_ckpt
+        for name in ("checkpoint_best_total.pth", "checkpoint_best_ema.pth", "checkpoint_best_regular.pth"):
+            candidate = output_dir / name
+            if candidate.exists():
+                return candidate
+        return output_dir / "checkpoint_best_total.pth"
+
+
+def export_rfdetr_checkpoint_to_onnx(
+    checkpoint_path: Path,
+    export_dir: Path,
+    taxonomy: TaxonomyConfig,
+    model_version: str = "v1.0.0-rfdetr-seg-m",
+    image_size: int = 672,
+    temperature: float = 1.15,
+    output_name: str = "rfdetr_seg_v1",
+) -> tuple[Path, Path]:
+    """Exporta um checkpoint treinado do RF-DETR-Seg para ONNX + `.metadata.json` pronto para o App."""
+    try:
+        from rfdetr import RFDETRSegMedium  # type: ignore[import-not-found]
+    except ImportError as exc:
+        raise RuntimeError(
+            "Instale 'rfdetr[onnx]' para exportar o modelo para ONNX: pip install 'rfdetr[onnx]'"
+        ) from exc
+
+    export_dir.mkdir(parents=True, exist_ok=True)
+    model = RFDETRSegMedium(pretrain_weights=str(checkpoint_path), resolution=image_size)
+    model.export(
+        format="onnx",
+        output_dir=str(export_dir),
+        output_name=output_name,
+        opset_version=17,
+        notes={
+            "model_version": model_version,
+            "taxonomy_version": taxonomy.version,
+            "taxonomy_fingerprint": taxonomy.fingerprint(),
+            "temperature": temperature,
+        },
+    )
+    onnx_path = export_dir / f"{output_name}.onnx"
+    if not onnx_path.exists():
+        found = sorted(export_dir.glob("*.onnx"))
+        if found:
+            onnx_path = found[0]
+    meta_path = write_onnx_bundle_metadata(
+        onnx_path=onnx_path,
+        taxonomy=taxonomy,
+        model_version=model_version,
+        architecture="rfdetr-seg-medium",
+        license_name="Apache-2.0",
+        image_size=image_size,
+        temperature=temperature,
+    )
+    return onnx_path, meta_path
 
 
 class UltralyticsSegAdapter(SegmentationTrainerAdapter):
@@ -120,9 +281,17 @@ def run_training_pipeline(
     config_path: Path,
     output_dir: Path,
     dry_run: bool = False,
+    epochs_override: int | None = None,
+    batch_size_override: int | None = None,
+    export_onnx_dir: Path | None = None,
 ) -> dict:
-    """Valida dados antes de gastar GPU, executa treino e sincroniza checkpoint para o Drive."""
+    """Valida dados antes de gastar GPU, executa treino, sincroniza checkpoint e opcionalmente exporta ONNX."""
     config = load_train_config(config_path)
+    if epochs_override is not None:
+        config.training.epochs = epochs_override
+    if batch_size_override is not None:
+        config.training.batch_size = batch_size_override
+
     taxonomy = load_taxonomy(config.dataset.taxonomy_path)
     set_deterministic_seed(config.seed)
 
@@ -148,7 +317,7 @@ def run_training_pipeline(
         validation_summary = {"train_valid": True, "val_valid": True}
 
     adapter = get_trainer_adapter(config.architecture)
-    run_meta = {
+    run_meta: dict[str, Any] = {
         "experiment_name": config.experiment_name,
         "architecture": config.architecture,
         "license": adapter.license_name,
@@ -156,6 +325,8 @@ def run_training_pipeline(
         "taxonomy_fingerprint": taxonomy.fingerprint(),
         "started_at": datetime.now(UTC).isoformat(),
         "dry_run": dry_run,
+        "epochs": config.training.epochs,
+        "batch_size": config.training.batch_size,
         "validation": validation_summary,
     }
 
@@ -178,6 +349,17 @@ def run_training_pipeline(
         shutil.copy2(best_ckpt, drive_dest / best_ckpt.name)
         run_meta["drive_backup_path"] = str(drive_dest / best_ckpt.name)
 
+    if export_onnx_dir is not None and best_ckpt.exists() and config.architecture.startswith("rfdetr"):
+        onnx_path, meta_path = export_rfdetr_checkpoint_to_onnx(
+            checkpoint_path=best_ckpt,
+            export_dir=export_onnx_dir,
+            taxonomy=taxonomy,
+            model_version=f"{config.experiment_name}",
+            image_size=config.training.image_size,
+        )
+        run_meta["exported_onnx"] = str(onnx_path)
+        run_meta["exported_metadata"] = str(meta_path)
+
     (output_dir / "run_metadata.json").write_text(
         json.dumps(run_meta, indent=2), encoding="utf-8"
     )
@@ -188,9 +370,24 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Treino de modelos de segmentação de patologias.")
     parser.add_argument("--config", type=Path, default=Path("configs/train_rfdetr_seg.yaml"))
     parser.add_argument("--output-dir", type=Path, default=Path("models/checkpoints/run_local"))
+    parser.add_argument("--epochs", type=int, default=None, help="Sobrescreve número de épocas.")
+    parser.add_argument("--batch-size", type=int, default=None, help="Sobrescreve batch_size.")
+    parser.add_argument(
+        "--export-onnx-dir",
+        type=Path,
+        default=None,
+        help="Pasta de saída para exportar automaticamente .onnx + .metadata.json após treino.",
+    )
     parser.add_argument("--dry-run", action="store_true", help="Valida config e pipeline sem GPU.")
     args = parser.parse_args(argv)
-    meta = run_training_pipeline(args.config, args.output_dir, dry_run=args.dry_run)
+    meta = run_training_pipeline(
+        args.config,
+        args.output_dir,
+        dry_run=args.dry_run,
+        epochs_override=args.epochs,
+        batch_size_override=args.batch_size,
+        export_onnx_dir=args.export_onnx_dir,
+    )
     print(json.dumps(meta, indent=2, ensure_ascii=False))
     return 0
 

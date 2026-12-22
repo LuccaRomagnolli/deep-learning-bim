@@ -140,3 +140,54 @@ def test_training_pipeline_dry_run(tmp_path: Path) -> None:
     )
     assert meta["status"] == "dry_run_ready"
     assert meta["license"] == "Apache-2.0"
+
+
+def test_prepare_rfdetr_coco_layout(tmp_path: Path) -> None:
+    import json
+
+    from PIL import Image
+
+    from ml.training.train import prepare_rfdetr_coco_layout
+
+    tax = load_taxonomy()
+    curated = tmp_path / "curated"
+    (curated / "images").mkdir(parents=True)
+    Image.new("RGB", (128, 128), (180, 180, 180)).save(curated / "images" / "a.jpg")
+    Image.new("RGB", (128, 128), (170, 170, 170)).save(curated / "images" / "b.jpg")
+
+    train_coco = {
+        "categories": [{"id": c.id, "name": c.code, "supercategory": c.group} for c in tax.classes],
+        "images": [{"id": 1, "file_name": "a.jpg", "width": 128, "height": 128}],
+        "annotations": [
+            {
+                "id": 1,
+                "image_id": 1,
+                "category_id": tax.classes[0].id,
+                "segmentation": [[10, 10, 60, 10, 60, 60, 10, 60]],
+                "bbox": [10, 10, 50, 50],
+                "area": 2500.0,
+                "iscrowd": 0,
+            }
+        ],
+    }
+    val_coco = {
+        "categories": train_coco["categories"],
+        "images": [{"id": 2, "file_name": "b.jpg", "width": 128, "height": 128}],
+        "annotations": [],
+    }
+    (curated / "train.json").write_text(json.dumps(train_coco), encoding="utf-8")
+    (curated / "val.json").write_text(json.dumps(val_coco), encoding="utf-8")
+
+    rfdetr_dir = tmp_path / "rfdetr_coco"
+    summary = prepare_rfdetr_coco_layout(curated, rfdetr_dir, tax)
+    assert summary["splits"]["train"]["images"] == 1
+    assert summary["splits"]["train"]["annotations"] == 1
+    assert summary["splits"]["valid"]["images"] == 1
+    assert (rfdetr_dir / "train" / "_annotations.coco.json").exists()
+    assert (rfdetr_dir / "valid" / "_annotations.coco.json").exists()
+    assert (rfdetr_dir / "train" / "a.jpg").exists()
+
+    remapped_train = json.loads((rfdetr_dir / "train" / "_annotations.coco.json").read_text(encoding="utf-8"))
+    assert remapped_train["categories"][0]["id"] == 0
+    assert remapped_train["annotations"][0]["category_id"] == 0
+
