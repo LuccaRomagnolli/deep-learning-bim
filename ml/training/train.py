@@ -206,7 +206,11 @@ def export_rfdetr_checkpoint_to_onnx(
         ) from exc
 
     export_dir.mkdir(parents=True, exist_ok=True)
-    model = RFDETRSegMedium(pretrain_weights=str(checkpoint_path), resolution=image_size)
+    model = RFDETRSegMedium(
+        pretrain_weights=str(checkpoint_path),
+        resolution=image_size,
+        num_classes=len(taxonomy.classes),
+    )
     model.export(
         format="onnx",
         output_dir=str(export_dir),
@@ -285,6 +289,8 @@ def run_training_pipeline(
     batch_size_override: int | None = None,
     grad_accum_override: int | None = None,
     image_size_override: int | None = None,
+    coco_root_override: Path | None = None,
+    experiment_name_override: str | None = None,
     export_onnx_dir: Path | None = None,
 ) -> dict:
     """Valida dados antes de gastar GPU, executa treino, sincroniza checkpoint e opcionalmente exporta ONNX."""
@@ -297,6 +303,10 @@ def run_training_pipeline(
         config.training.grad_accum_steps = grad_accum_override
     if image_size_override is not None:
         config.training.image_size = image_size_override
+    if coco_root_override is not None:
+        config.dataset.coco_root = str(coco_root_override)
+    if experiment_name_override is not None:
+        config.experiment_name = experiment_name_override
 
     taxonomy = load_taxonomy(config.dataset.taxonomy_path)
     set_deterministic_seed(config.seed)
@@ -382,6 +392,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--batch-size", type=int, default=None, help="Sobrescreve batch_size.")
     parser.add_argument("--grad-accum-steps", type=int, default=None, help="Sobrescreve grad_accum_steps.")
     parser.add_argument("--image-size", type=int, default=None, help="Sobrescreve image_size (múltiplo de 36).")
+    parser.add_argument("--coco-root", type=Path, default=None, help="Sobrescreve dataset.coco_root.")
+    parser.add_argument("--experiment-name", type=str, default=None, help="Sobrescreve experiment_name.")
     parser.add_argument(
         "--export-onnx-dir",
         type=Path,
@@ -398,6 +410,8 @@ def main(argv: list[str] | None = None) -> int:
         batch_size_override=args.batch_size,
         grad_accum_override=args.grad_accum_steps,
         image_size_override=args.image_size,
+        coco_root_override=args.coco_root,
+        experiment_name_override=args.experiment_name,
         export_onnx_dir=args.export_onnx_dir,
     )
     print(json.dumps(meta, indent=2, ensure_ascii=False))
