@@ -1,4 +1,4 @@
-"""CLI unificada do Data Engine (validação, QC, deduplicação, split, shards e IAA)."""
+"""CLI unificada do Data Engine (ingestão, build-release, validação, QC, dedup, split, shards e IAA)."""
 
 from __future__ import annotations
 
@@ -10,6 +10,8 @@ from ml.data_engine.coco_validator import validate_coco_dataset
 from ml.data_engine.dedup import deduplicate_images
 from ml.data_engine.iaa import compute_inter_annotator_agreement
 from ml.data_engine.image_qc import evaluate_image_quality
+from ml.data_engine.ingestors import INGESTOR_REGISTRY, get_ingestor
+from ml.data_engine.pipeline import build_curated_release
 from ml.data_engine.sharding import extract_shards, pack_dataset_shards, verify_shards
 from ml.data_engine.splitter import stratified_group_split
 from ml.data_engine.taxonomy import load_taxonomy
@@ -21,6 +23,28 @@ def build_parser() -> argparse.ArgumentParser:
         description="Data Engine para curadoria rigorosa de datasets de patologias construtivas.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
+
+    p_ing = sub.add_parser("ingest", help="Converte um dataset público bruto para COCO-Seg v1.")
+    p_ing.add_argument("--dataset", choices=sorted(INGESTOR_REGISTRY.keys()), required=True)
+    p_ing.add_argument("--source-dir", type=Path, required=True)
+    p_ing.add_argument("--output-json", type=Path, required=True)
+    p_ing.add_argument("--max-samples", type=int, default=None)
+
+    p_rel = sub.add_parser(
+        "build-release",
+        help="Executa pipeline completo (Ingestão -> QC -> Dedup -> Split -> Shards .tar).",
+    )
+    p_rel.add_argument(
+        "--source",
+        action="append",
+        required=True,
+        help="Par no formato dataset_name=/caminho/pasta (pode repetir várias vezes).",
+    )
+    p_rel.add_argument("--output-root", type=Path, required=True)
+    p_rel.add_argument("--version", type=str, default="v1.0.0")
+    p_rel.add_argument("--shard-size-mb", type=int, default=500)
+    p_rel.add_argument("--keep-qc-fail", action="store_true")
+    p_rel.add_argument("--seed", type=int, default=42)
 
     p_val = sub.add_parser("validate", help="Valida dataset COCO-Seg contra a taxonomia oficial.")
     p_val.add_argument("--coco-json", type=Path, required=True)
@@ -62,6 +86,32 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+
+    if args.command == "ingest":
+        ingestor = get_ingestor(args.dataset)()
+        coco, report = ingestor.ingest(args.source_dir, max_samples=args.max_samples)
+        args.output_json.parent.mkdir(parents=True, exist_ok=True)
+        args.output_json.write_text(json.dumps(coco, indent=2, ensure_ascii=False), encoding="utf-8")
+        print(report.model_dump_json(indent=2))
+        return 0
+
+    if args.command == "build-release":
+        parsed_sources: list[tuple[str, Path]] = []
+        for item in args.source:
+            if "=" not in item:
+                raise ValueError(f"Formato inválido '{item}'. Use dataset_name=/caminho/pasta.")
+            name, raw_path = item.split("=", 1)
+            parsed_sources.append((name.strip(), Path(raw_path.strip())))
+        report = build_curated_release(
+            sources=parsed_sources,
+            output_root=args.output_root,
+            dataset_version=args.version,
+            drop_qc_fail=not args.keep_qc_fail,
+            shard_size_mb=args.shard_size_mb,
+            seed=args.seed,
+        )
+        print(report.model_dump_json(indent=2))
+        return 0
 
     if args.command == "validate":
         tax = load_taxonomy(args.taxonomy)
