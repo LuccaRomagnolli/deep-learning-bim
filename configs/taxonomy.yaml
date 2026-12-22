@@ -1,0 +1,185 @@
+version: "1.0.0"
+standard_reference: "ABNT NBR 16747 / NBR 15575"
+description: "Taxonomia oficial v1 para detecção e segmentação de instâncias de patologias estruturais, problemas construtivos, acabamento e degradação."
+
+decision_policy:
+  # Se a imagem falhar no Pre-flight QC (ex: muito borrada), nenhuma detecção pode sair como 'confirmed'
+  downgrade_confirmed_on_qc_warn: true
+  block_inference_on_qc_fail: false
+
+classes:
+  - id: 0
+    code: crack_structural
+    label_pt: "Fissura / Trinca / Rachadura"
+    group: structural_concrete
+    default_severity: high
+    critical_safety: true
+    confirm_threshold: 0.72
+    review_threshold: 0.35
+    color_hex: "#EF4444"
+    description: "Aberturas lineares em concreto, alvenaria ou revestimento rígido com potencial estrutural ou de penetração de agentes agressivos."
+
+  - id: 1
+    code: spalling
+    label_pt: "Desplacamento de Concreto"
+    group: structural_concrete
+    default_severity: critical
+    critical_safety: true
+    confirm_threshold: 0.70
+    review_threshold: 0.32
+    color_hex: "#DC2626"
+    description: "Destacamento, lascamento ou perda de cobrimento do concreto estrutural."
+
+  - id: 2
+    code: exposed_rebar
+    label_pt: "Armadura Exposta"
+    group: structural_concrete
+    default_severity: critical
+    critical_safety: true
+    confirm_threshold: 0.68
+    review_threshold: 0.30
+    color_hex: "#991B1B"
+    description: "Exposição direta de barras de aço estrutural por falha de cobrimento ou desplacamento."
+
+  - id: 3
+    code: rebar_corrosion
+    label_pt: "Corrosão de Armadura"
+    group: structural_concrete
+    default_severity: critical
+    critical_safety: true
+    confirm_threshold: 0.70
+    review_threshold: 0.32
+    color_hex: "#B45309"
+    description: "Oxidação visível de armaduras ou manchas ferruginosas emergindo de fissuras/concreto."
+
+  - id: 4
+    code: honeycombing
+    label_pt: "Bicheira / Falha de Concretagem"
+    group: constructive_defect
+    default_severity: high
+    critical_safety: true
+    confirm_threshold: 0.72
+    review_threshold: 0.35
+    color_hex: "#D97706"
+    description: "Nichos de concretagem, vazios e segregação de agregados por adensamento inadequado."
+
+  - id: 5
+    code: water_infiltration
+    label_pt: "Infiltração / Mancha de Umidade"
+    group: moisture_biodeterioration
+    default_severity: high
+    critical_safety: false
+    confirm_threshold: 0.75
+    review_threshold: 0.38
+    color_hex: "#0284C7"
+    description: "Manchas ativas ou recorrentes de umidade, percolação ou vazamento em paredes, lajes e fachadas."
+
+  - id: 6
+    code: mold_fungi
+    label_pt: "Mofo / Bolor / Fungos"
+    group: moisture_biodeterioration
+    default_severity: medium
+    critical_safety: false
+    confirm_threshold: 0.75
+    review_threshold: 0.38
+    color_hex: "#0F766E"
+    description: "Proliferação biológica fúngica escura ou esverdeada associada à umidade e baixa ventilação."
+
+  - id: 7
+    code: efflorescence
+    label_pt: "Eflorescência"
+    group: moisture_biodeterioration
+    default_severity: medium
+    critical_safety: false
+    confirm_threshold: 0.74
+    review_threshold: 0.36
+    color_hex: "#06B6D4"
+    description: "Depósito cristalino esbranquiçado de sais solúveis lixiviados para a superfície."
+
+  - id: 8
+    code: biological_growth
+    label_pt: "Vegetação / Musgo / Líquen"
+    group: degradation
+    default_severity: low
+    critical_safety: false
+    confirm_threshold: 0.78
+    review_threshold: 0.40
+    color_hex: "#16A34A"
+    description: "Crescimento de vegetação invasora, musgos ou líquens em juntas, fachadas ou coberturas."
+
+  - id: 9
+    code: paint_blistering_peeling
+    label_pt: "Bolhas / Descascamento de Pintura"
+    group: finishing
+    default_severity: low
+    critical_safety: false
+    confirm_threshold: 0.76
+    review_threshold: 0.38
+    color_hex: "#9333EA"
+    description: "Empolamento, bolhas, descascamento, calcinação ou saponificação em película de tinta."
+
+  - id: 10
+    code: plaster_detachment
+    label_pt: "Descolamento / Esfarelamento de Reboco"
+    group: finishing
+    default_severity: high
+    critical_safety: true
+    confirm_threshold: 0.72
+    review_threshold: 0.35
+    color_hex: "#C026D3"
+    description: "Perda de aderência, desagregação, pulverulência ou queda de argamassa de revestimento."
+
+  - id: 11
+    code: tile_detachment_crack
+    label_pt: "Cerâmica / Revestimento Solto ou Trincado"
+    group: finishing
+    default_severity: medium
+    critical_safety: false
+    confirm_threshold: 0.75
+    review_threshold: 0.38
+    color_hex: "#E11D48"
+    description: "Placas cerâmicas, porcelanatos ou pastilhas trincadas, estufadas ou destacadas."
+
+  - id: 12
+    code: grout_sealant_failure
+    label_pt: "Falha de Rejunte / Selante / Junta"
+    group: finishing
+    default_severity: medium
+    critical_safety: false
+    confirm_threshold: 0.75
+    review_threshold: 0.38
+    color_hex: "#F59E0B"
+    description: "Fissuração, perda de rejunte, abertura ou deterioração de mastique em juntas de vedação/dilatação."
+
+  - id: 13
+    code: surface_stain_dirt
+    label_pt: "Escorrimento / Sujidade Superficial"
+    group: degradation
+    default_severity: low
+    critical_safety: false
+    confirm_threshold: 0.80
+    review_threshold: 0.42
+    color_hex: "#64748B"
+    description: "Manchamento atmosférico, escorrimento de água pluvial ou sujidade incrustada sem dano estrutural."
+
+  - id: 14
+    code: metal_corrosion
+    label_pt: "Corrosão em Elemento Metálico"
+    group: degradation
+    default_severity: medium
+    critical_safety: false
+    confirm_threshold: 0.74
+    review_threshold: 0.36
+    color_hex: "#EA580C"
+    description: "Oxidação em esquadrias, guarda-corpos, rufos, portões, tubulações ou perfis metálicos."
+
+  - id: 15
+    code: constructive_defect_exec
+    label_pt: "Falha Construtiva / Execução Inadequada"
+    group: constructive_defect
+    default_severity: medium
+    critical_safety: false
+    confirm_threshold: 0.76
+    review_threshold: 0.40
+    color_hex: "#4F46E5"
+    description: "Desalinhamento severo, fora de prumo/nível visível, arremate incompleto ou instalação exposta irregular."

@@ -1,0 +1,48 @@
+experiment_name: "rfdetr_seg_pathology_v1"
+architecture: "rfdetr-seg-medium"
+license: "Apache-2.0"
+seed: 42
+
+dataset:
+  taxonomy_path: "configs/taxonomy.yaml"
+  coco_root: "data/nvme_cache/v1.0.0"
+  train_split: "train"
+  val_split: "val"
+  test_split: "golden_test"
+  hard_negative_ratio_min: 0.15
+
+training:
+  epochs: 60
+  batch_size: 8
+  grad_accum_steps: 4
+  image_size: 672
+  learning_rate: 1.0e-4
+  lr_encoder: 5.0e-5
+  weight_decay: 1.0e-4
+  use_ema: true
+  ema_decay: 0.999
+  early_stopping_patience: 10
+  checkpoint_every_n_epochs: 2
+  drive_checkpoint_dir: "/content/drive/MyDrive/deep-learning-bim/06_models_and_reports/checkpoints"
+
+augmentations:
+  # Conservadoras: preserva cor/contraste real de umidade, ferrugem e eflorescência
+  horizontal_flip_p: 0.5
+  vertical_flip_p: 0.0
+  random_rotate_deg: 10.0
+  brightness_contrast_limit: 0.12
+  hue_shift_limit: 4
+  saturation_shift_limit: 10
+  motion_blur_p: 0.10
+  jpeg_compression_p: 0.15
+
+inference_sahi:
+  enabled_above_px: 1280
+  tile_size: 672
+  overlap_ratio: 0.20
+  merge_iou_threshold: 0.45
+
+calibration:
+  method: "temperature_scaling"
+  optimize_thresholds_metric: "f2_for_critical_f1_for_other"
+  target_max_ece: 0.05

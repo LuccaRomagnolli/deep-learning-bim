@@ -1,0 +1,115 @@
+version: "1.0.0"
+description: "Catálogo auditado de fontes de dados públicas e proprietárias com mapeamento explícito para configs/taxonomy.yaml."
+
+datasets:
+  - name: dacl10k
+    role: primary_instance_seg
+    annotation_type: polygon_mask
+    license: "CC-BY-4.0 / Research-Commercial Check"
+    reference_url: "https://github.com/phiyodr/dacl10k-toolkit"
+    drive_subdir: "01_raw_sources/dacl10k"
+    expected_images: 9920
+    trust_tier: high
+    notes: "Benchmark WACV 2024 de inspeção de infraestrutura com 13 classes de danos em polígonos de alta qualidade."
+    class_mapping:
+      Crack: crack_structural
+      ACrack: crack_structural
+      WConccor: rebar_corrosion
+      Spalling: spalling
+      ExposedRebars: exposed_rebar
+      Rust: metal_corrosion
+      Wetspot: water_infiltration
+      Efflorescence: efflorescence
+      Cavity: honeycombing
+      Hollowareas: plaster_detachment
+      Weathering: surface_stain_dirt
+      Graffiti: null
+      Restformwork: constructive_defect_exec
+
+  - name: s2ds
+    role: primary_instance_seg
+    annotation_type: pixel_mask
+    license: "CC-BY-4.0"
+    reference_url: "https://dlrep.github.io/s2ds/"
+    drive_subdir: "01_raw_sources/s2ds"
+    expected_images: 743
+    trust_tier: high
+    notes: "Máscaras pixel-level densas em concreto; converter componentes conectados em instâncias poligonais."
+    class_mapping:
+      crack: crack_structural
+      spalling: spalling
+      corrosion: rebar_corrosion
+      efflorescence: efflorescence
+      vegetation: biological_growth
+
+  - name: concrete_crack_seg_cai
+    role: primary_instance_seg
+    annotation_type: pixel_mask
+    license: "CC-BY-4.0"
+    reference_url: "https://data.mendeley.com/datasets/p86fm2h39s"
+    drive_subdir: "01_raw_sources/concrete_crack_seg_cai"
+    expected_images: 1232
+    trust_tier: high
+    notes: "Fissuras > 0.1 mm anotadas por engenheiros; inclui superfícies com manchas como negativos."
+    class_mapping:
+      crack: crack_structural
+
+  - name: codebrim
+    role: auxiliary_detection_and_hard_negatives
+    annotation_type: bbox_multilabel
+    license: "CC-BY-NC-SA-4.0 (verificar uso comercial antes de incluir em release comercial)"
+    reference_url: "https://zenodo.org/records/2620293"
+    drive_subdir: "01_raw_sources/codebrim"
+    expected_images: 1590
+    trust_tier: medium_check_license
+    commercial_allowed: false
+    notes: "Excelente para benchmark acadêmico e auditoria; NÃO misturar em modelo comercial sem licença compatível."
+    class_mapping:
+      Crack: crack_structural
+      Spallation: spalling
+      Efflorescence: efflorescence
+      ExposedBars: exposed_rebar
+      CorrosionStain: rebar_corrosion
+
+  - name: structdamage_2026
+    role: pretraining_and_fp_verifier
+    annotation_type: image_classification
+    license: "CC-BY-4.0"
+    reference_url: "https://arxiv.org/abs/2603.10484"
+    drive_subdir: "01_raw_sources/structdamage"
+    expected_images: 78093
+    trust_tier: high
+    commercial_allowed: true
+    notes: "78k imagens CC-BY-4.0 harmonizadas de 32 fontes; ideal para minerar hard negatives e treinar verificador de falsos positivos."
+    class_mapping:
+      concrete_crack: crack_structural
+      brick_crack: crack_structural
+      wall_crack: crack_structural
+      tile_crack: tile_detachment_crack
+
+  - name: fbd_facade_defects
+    role: auxiliary_facade
+    annotation_type: image_classification
+    license: "MIT / Academic Check"
+    reference_url: "https://github.com/Malga-Vision/FBD-Dataset"
+    drive_subdir: "01_raw_sources/fbd_facade"
+    expected_images: 1591
+    trust_tier: medium
+    notes: "Fachadas urbanas (spalling, cracks, stains, vegetation); requer pós-anotação de máscaras (SAM 2 + revisão) para treino de segmentação."
+    class_mapping:
+      cracks: crack_structural
+      spalling: spalling
+      stains: surface_stain_dirt
+      vegetation: biological_growth
+
+  - name: proprietary_brazil_inspections
+    role: primary_instance_seg
+    annotation_type: polygon_mask
+    license: "Proprietary"
+    reference_url: "gdrive://deep-learning-bim/01_raw_sources/proprietary_batches"
+    drive_subdir: "01_raw_sources/proprietary_batches"
+    expected_images: 10000
+    trust_tier: gold_double_reviewed
+    commercial_allowed: true
+    notes: "Acervo próprio de obras e vistorias prediais brasileiras (foco especial em acabamento interno, pintura, cerâmica, rejunte, infiltrações e hard negatives)."
+    class_mapping: "*"

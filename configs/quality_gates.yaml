@@ -1,0 +1,22 @@
+version: "1.0.0"
+description: "Quality Gate automatizado para promoção de modelos de detecção e segmentação de patologias."
+
+promotion_criteria:
+  # Métricas globais no Golden Test Set imutável
+  min_map50_mask: 0.72
+  min_map50_95_mask: 0.45
+  min_map50_box: 0.76
+  # Rigor em patologias estruturais críticas (F2 penaliza fortemente falsos negativos)
+  min_critical_recall: 0.85
+  min_critical_f2: 0.83
+  # Controle rigoroso de falsos positivos em superfícies saudáveis (Hard Negatives)
+  max_healthy_fpr: 0.05
+  # Confiabilidade das probabilidades (Expected Calibration Error)
+  max_ece: 0.05
+  # Qualidade mínima de anotação do Golden Set (Inter-Annotator Agreement)
+  min_golden_set_iaa_iou: 0.80
+  # Desempenho operacional de inferência (ONNX)
+  max_latency_p95_ms: 450.0
+  # Regressão máxima permitida em relação ao modelo campeão anterior
+  max_regression_map50_mask: 0.01
+  max_regression_critical_recall: 0.005

@@ -1,0 +1,10 @@
+{
+  "name": "Deep Learning BIM — Inspeção de Patologias",
+  "short_name": "DL-BIM",
+  "description": "Detecção e segmentação rigorosa de patologias construtivas, acabamento e degradação com integração BIM/IFC.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0f172a",
+  "theme_color": "#0f172a",
+  "orientation": "portrait-primary"
+}

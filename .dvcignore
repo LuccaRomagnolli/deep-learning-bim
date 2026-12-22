@@ -1,0 +1,5 @@
+# Ignore temporary files and caches inside DVC-tracked directories
+**/.DS_Store
+**/Thumbs.db
+**/*.tmp
+**/__pycache__
