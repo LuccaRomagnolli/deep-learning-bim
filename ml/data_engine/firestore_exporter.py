@@ -4,11 +4,74 @@ from __future__ import annotations
 
 import base64
 import json
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
 from ml.data_engine.ingestors.mask_utils import normalize_polygon_xy
 from ml.data_engine.taxonomy import TaxonomyConfig, load_taxonomy
+
+BRAZILIAN_FINISHING_CLASSES: tuple[str, ...] = (
+    "paint_blistering_peeling",
+    "plaster_detachment",
+    "tile_detachment_crack",
+    "grout_sealant_failure",
+    "constructive_defect_exec",
+    "surface_stain_dirt",
+)
+
+RECOMMENDED_MIN_PER_CLASS = 150
+
+
+def compute_brazilian_coverage_report(
+    coco: dict[str, Any],
+    taxonomy: TaxonomyConfig | None = None,
+    min_per_class: int = RECOMMENDED_MIN_PER_CLASS,
+) -> dict[str, Any]:
+    """Calcula cobertura por classe, foco em acabamentos brasileiros e Hard Negatives verificados."""
+    tax = taxonomy or load_taxonomy()
+    id_to_code = {c.id: c.code for c in tax.classes}
+    counts: Counter[str] = Counter()
+    for ann in coco.get("annotations", []):
+        code = id_to_code.get(int(ann.get("category_id", -1)))
+        if code:
+            counts[code] += 1
+
+    images = coco.get("images", [])
+    hard_negatives = sum(1 for im in images if im.get("is_negative_verified"))
+    unique_sites = sorted({str(im.get("site_id", "unknown")) for im in images})
+
+    per_class = []
+    for cls in sorted(tax.classes, key=lambda c: c.id):
+        n = int(counts.get(cls.code, 0))
+        per_class.append(
+            {
+                "code": cls.code,
+                "label_pt": cls.label_pt,
+                "group": cls.group,
+                "is_brazilian_finishing": cls.code in BRAZILIAN_FINISHING_CLASSES,
+                "count": n,
+                "target_min": min_per_class,
+                "coverage_pct": round(min(100.0, (n / max(1, min_per_class)) * 100.0), 1),
+            }
+        )
+
+    finishing_total = sum(int(counts.get(code, 0)) for code in BRAZILIAN_FINISHING_CLASSES)
+    return {
+        "taxonomy_version": tax.version,
+        "total_images": len(images),
+        "total_annotations": len(coco.get("annotations", [])),
+        "verified_hard_negatives": hard_negatives,
+        "unique_sites_count": len(unique_sites),
+        "unique_sites": unique_sites,
+        "brazilian_finishing_annotations": finishing_total,
+        "recommended_min_per_class": min_per_class,
+        "ready_for_brazilian_v2_finetune": (
+            len(unique_sites) >= 5
+            and all(int(counts.get(code, 0)) >= min_per_class for code in BRAZILIAN_FINISHING_CLASSES)
+        ),
+        "per_class": per_class,
+    }
 
 
 def export_hitl_records_to_coco(
@@ -126,4 +189,33 @@ def export_hitl_records_to_coco(
     (output_dir / "hitl_annotations.json").write_text(
         json.dumps(coco, indent=2, ensure_ascii=False), encoding="utf-8"
     )
+    coverage = compute_brazilian_coverage_report(coco, taxonomy=tax)
+    (output_dir / "proprietary_batch_report.json").write_text(
+        json.dumps(coverage, indent=2, ensure_ascii=False), encoding="utf-8"
+    )
     return coco
+
+
+def export_hitl_bundle_file(
+    bundle_json_path: Path,
+    output_dir: Path,
+    taxonomy: TaxonomyConfig | None = None,
+    only_active_learning: bool = True,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Lê um arquivo JSON exportado pelo App Cloud Run (`{inspections, images, findings}`)
+    e gera a estrutura COCO-Seg + `proprietary_batch_report.json` pronta para o Google Drive.
+    """
+    raw = json.loads(bundle_json_path.read_text(encoding="utf-8"))
+    inspections = list(raw.get("inspections", []))
+    images = list(raw.get("images", []))
+    findings = list(raw.get("findings", []))
+    coco = export_hitl_records_to_coco(
+        inspections=inspections,
+        images=images,
+        findings=findings,
+        output_dir=output_dir,
+        taxonomy=taxonomy,
+        only_active_learning=only_active_learning,
+    )
+    report = json.loads((output_dir / "proprietary_batch_report.json").read_text(encoding="utf-8"))
+    return coco, report

@@ -1,7 +1,12 @@
 "use client";
 
+import { getLoadedOnnxInfo, runOnnxBrowserInference } from "./onnxBrowserEngine";
 import { getTaxonomyByCode, nbr16747Defaults } from "./taxonomy";
 import type { ImageQualityReport, QCStatus } from "./types";
+
+export interface AnalyzePhotoOptions {
+  remoteEndpointUrl?: string;
+}
 
 export interface AnalyzedFindingDraft {
   classCode: string;
@@ -60,9 +65,12 @@ function fileToDataUrl(file: File): Promise<string> {
 
 /**
  * Executa Pre-flight Image QC (variância Laplaciana, luminância, clipping e resolução),
- * comprime a foto para armazenamento rápido e detecta regiões candidatas de patologia.
+ * comprime a foto para armazenamento rápido e executa inferência ONNX Web / Cloud API / Preview.
  */
-export async function analyzePhotoInBrowser(file: File): Promise<ClientAnalysisResult> {
+export async function analyzePhotoInBrowser(
+  file: File,
+  options?: AnalyzePhotoOptions
+): Promise<ClientAnalysisResult> {
   const rawUrl = await fileToDataUrl(file);
   const img = await loadImageElement(rawUrl);
   const origW = img.naturalWidth || img.width;
@@ -185,7 +193,87 @@ export async function analyzePhotoInBrowser(file: File): Promise<ClientAnalysisR
     recommendations,
   };
 
-  // Detecta regiões candidatas por contraste + gradiente (modo Diagnóstico Preview transparente)
+  // 1. Se houver modelo ONNX treinado carregado no navegador (WebGPU/WASM), usa inferência real!
+  if (getLoadedOnnxInfo()) {
+    const onnxRes = await runOnnxBrowserInference(img);
+    return {
+      imageDataUrl,
+      width: origW,
+      height: origH,
+      qcReport,
+      modelVersion: onnxRes.info.metadata.model_version,
+      modelMode: "onnx_web_runtime",
+      findings: onnxRes.findings,
+    };
+  }
+
+  // 2. Se houver endpoint HTTPS Cloud GPU / FastAPI configurado, chama gateway /api/infer
+  if (options?.remoteEndpointUrl) {
+    try {
+      const resp = await fetch("/api/infer", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          imageDataUrl,
+          filename: file.name,
+          remoteEndpointUrl: options.remoteEndpointUrl,
+        }),
+      });
+      if (resp.ok) {
+        const data = (await resp.json()) as {
+          model_version?: string;
+          findings?: Array<{
+            class_code?: string;
+            polygon_norm?: number[][];
+            mask_area_ratio?: number;
+            confidence_raw?: number;
+            confidence_calibrated?: number;
+            decision_zone?: "confirmed" | "needs_review" | "rejected";
+          }>;
+        };
+        const mv = String(data.model_version || "onnx-cloud-api");
+        const mapped: AnalyzedFindingDraft[] = (data.findings || []).map((raw) => {
+          const cls = getTaxonomyByCode(String(raw.class_code || "crack_structural"));
+          const d = nbr16747Defaults(cls.default_severity, cls.group);
+          const confRaw = Number(raw.confidence_raw ?? 0.5);
+          const confCal = Number(raw.confidence_calibrated ?? calibrateProb(confRaw));
+          return {
+            classCode: cls.code,
+            labelPt: cls.label_pt,
+            groupName: cls.group,
+            severity: cls.default_severity,
+            colorHex: cls.color_hex,
+            polygonNorm: Array.isArray(raw.polygon_norm) ? raw.polygon_norm : [],
+            maskAreaRatio: Number(raw.mask_area_ratio ?? 0.02),
+            confidenceRaw: confRaw,
+            confidenceCalibrated: confCal,
+            decisionZone: raw.decision_zone || "needs_review",
+            modelVersion: mv,
+            criticalityNbr16747: d.criticality,
+            pathologyOrigin: d.origin,
+            gutGravity: d.g,
+            gutUrgency: d.u,
+            gutTendency: d.t,
+            gutScore: d.g * d.u * d.t,
+            recommendedAction: d.action,
+          };
+        });
+        return {
+          imageDataUrl,
+          width: origW,
+          height: origH,
+          qcReport,
+          modelVersion: mv,
+          modelMode: "onnx_cloud_api",
+          findings: mapped,
+        };
+      }
+    } catch {
+      // Fallback seguro para diagnóstico preview caso endpoint remoto fique indisponível
+    }
+  }
+
+  // 3. Fallback transparente: Modo Diagnóstico Preview (pré-treino)
   const darkThresh = meanB - 1.25 * Math.max(contrastStd, 10);
   let cx1 = ew, cy1 = eh, cx2 = 0, cy2 = 0, crackPx = 0;
   let mx1 = ew, my1 = eh, mx2 = 0, my2 = 0, moistPx = 0;

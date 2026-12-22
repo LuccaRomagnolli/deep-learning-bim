@@ -8,6 +8,7 @@ from pathlib import Path
 
 from ml.data_engine.coco_validator import validate_coco_dataset
 from ml.data_engine.dedup import deduplicate_images
+from ml.data_engine.firestore_exporter import export_hitl_bundle_file
 from ml.data_engine.iaa import compute_inter_annotator_agreement
 from ml.data_engine.image_qc import evaluate_image_quality
 from ml.data_engine.ingestors import INGESTOR_REGISTRY, get_ingestor
@@ -80,6 +81,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_iaa = sub.add_parser("audit-iaa", help="Calcula concordância inter-anotadores (dupla revisão).")
     p_iaa.add_argument("--annotator-a", type=Path, required=True)
     p_iaa.add_argument("--annotator-b", type=Path, required=True)
+
+    p_hitl = sub.add_parser(
+        "export-hitl",
+        help="Converte lote HITL (.json exportado do App Cloud Run) em COCO-Seg + relatório BR.",
+    )
+    p_hitl.add_argument("--bundle-json", type=Path, required=True)
+    p_hitl.add_argument("--output-dir", type=Path, required=True)
+    p_hitl.add_argument("--include-all-reviewed", action="store_true")
 
     return parser
 
@@ -178,6 +187,15 @@ def main(argv: list[str] | None = None) -> int:
         report = compute_inter_annotator_agreement(a, b)
         print(report.model_dump_json(indent=2))
         return 0 if report.passes_golden_threshold else 1
+
+    if args.command == "export-hitl":
+        _, report = export_hitl_bundle_file(
+            bundle_json_path=args.bundle_json,
+            output_dir=args.output_dir,
+            only_active_learning=not args.include_all_reviewed,
+        )
+        print(json.dumps(report, indent=2, ensure_ascii=False))
+        return 0
 
     return 1
 

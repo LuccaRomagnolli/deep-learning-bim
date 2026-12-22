@@ -352,3 +352,68 @@ export async function updateFindingReviewDoc(
     handleFirestoreError(err, OperationType.UPDATE, path);
   }
 }
+
+function estimatePolygonAreaRatio(poly: number[][]): number {
+  if (poly.length < 3) return 0.01;
+  let area2 = 0;
+  for (let i = 0; i < poly.length; i++) {
+    const [x1, y1] = poly[i];
+    const [x2, y2] = poly[(i + 1) % poly.length];
+    area2 += x1 * y2 - x2 * y1;
+  }
+  const ratio = Math.abs(area2) / 2;
+  return Number(Math.max(0.0005, Math.min(0.95, ratio)).toFixed(5));
+}
+
+export async function createManualFindingDoc(
+  ownerId: string,
+  payload: {
+    inspectionId: string;
+    imageId: string;
+    classCode: string;
+    polygonNorm: number[][];
+    reviewerName: string;
+    reviewerNotes?: string;
+  }
+): Promise<string> {
+  const cls = getTaxonomyByCode(payload.classCode);
+  const { nbr16747Defaults } = await import("./taxonomy");
+  const d = nbr16747Defaults(cls.default_severity, cls.group);
+  const areaRatio = estimatePolygonAreaRatio(payload.polygonNorm);
+
+  try {
+    const ref = await addDoc(collection(db, "pathology_findings"), {
+      ownerId,
+      inspectionId: payload.inspectionId,
+      imageId: payload.imageId,
+      classCode: cls.code,
+      labelPt: cls.label_pt,
+      groupName: cls.group,
+      severity: cls.default_severity,
+      colorHex: cls.color_hex,
+      polygonNormJson: JSON.stringify(payload.polygonNorm),
+      maskAreaRatio: areaRatio,
+      confidenceRaw: 1.0,
+      confidenceCalibrated: 1.0,
+      decisionZone: "confirmed",
+      modelVersion: "manual-engineer-ground-truth",
+      criticalityNbr16747: d.criticality,
+      pathologyOrigin: d.origin,
+      gutGravity: d.g,
+      gutUrgency: d.u,
+      gutTendency: d.t,
+      gutScore: d.g * d.u * d.t,
+      recommendedAction: d.action.slice(0, 600),
+      reviewStatus: "approved",
+      correctedClassCode: "",
+      reviewerName: (payload.reviewerName || "Eng. Inspetor").trim().slice(0, 120),
+      reviewerNotes: (payload.reviewerNotes || "Anotação manual de campo (Coleta BR).").trim().slice(0, 2000),
+      eligibleForActiveLearning: true,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return ref.id;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, "pathology_findings");
+  }
+}

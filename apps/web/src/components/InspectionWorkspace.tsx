@@ -7,8 +7,11 @@ import {
   Box,
   Building2,
   Camera,
+  Cpu,
+  Database,
   Download,
   ExternalLink,
+  FileText,
   Image as ImageIcon,
   ListOrdered,
   LogIn,
@@ -21,18 +24,23 @@ import { downloadInspectionBcfZip } from "@/lib/bcfZipClient";
 import { auth, signInWithGooglePopup, signOutUser } from "@/lib/firebase";
 import {
   createInspectionDoc,
+  createManualFindingDoc,
   saveAnalyzedPhotoDocs,
   subscribeUserInspections,
   updateFindingReviewDoc,
 } from "@/lib/firestoreRepo";
+import type { LoadedOnnxSessionInfo } from "@/lib/onnxBrowserEngine";
+import { openNbr16747PrintableReport } from "@/lib/reportGenerator";
 import { OFFICIAL_TAXONOMY } from "@/lib/taxonomy";
 import type { FindingRead, InspectionImageRead, InspectionRead } from "@/lib/types";
 import { analyzePhotoInBrowser } from "@/lib/visionClient";
+import { ActiveLearningPanel } from "./ActiveLearningPanel";
 import { BimViewer3D } from "./BimViewer3D";
 import { MaskCanvas } from "./MaskCanvas";
+import { ModelControlPanel } from "./ModelControlPanel";
 import { ReviewPanel, type ReviewSubmitPayload } from "./ReviewPanel";
 
-type WorkspaceTab = "inspect2d" | "bim3d" | "gut";
+type WorkspaceTab = "inspect2d" | "bim3d" | "gut" | "activelearning" | "model";
 
 function makeSampleConcreteDataUrl(variant: 1 | 2): string {
   if (typeof document === "undefined") return "";
@@ -251,6 +259,11 @@ export function InspectionWorkspace() {
   const [spaceName, setSpaceName] = useState("Pilar P14");
   const [uploading, setUploading] = useState(false);
 
+  // Modelo ONNX / Cloud API e Modo Desenho Manual BR
+  const [loadedOnnx, setLoadedOnnx] = useState<LoadedOnnxSessionInfo | null>(null);
+  const [remoteEndpointUrl, setRemoteEndpointUrl] = useState<string>("");
+  const [drawMode, setDrawMode] = useState<boolean>(false);
+
   // Constrói o showcase apenas no cliente (usa canvas 2D)
   useEffect(() => {
     setShowcase(buildReadOnlyShowcase());
@@ -396,7 +409,9 @@ export function InspectionWorkspace() {
         setActiveInspectionId(targetInspectionId);
       }
 
-      const analysis = await analyzePhotoInBrowser(file);
+      const analysis = await analyzePhotoInBrowser(file, {
+        remoteEndpointUrl: remoteEndpointUrl || undefined,
+      });
       const { imageId, firstFindingId } = await saveAnalyzedPhotoDocs(
         u.uid,
         targetInspectionId,
@@ -411,7 +426,9 @@ export function InspectionWorkspace() {
       setActiveImageId(imageId);
       setSelectedFindingId(firstFindingId);
       setActiveTab("inspect2d");
-      setInfoToast(`Foto analisada (QC: ${analysis.qcReport.status.toUpperCase()}) e salva na vistoria.`);
+      setInfoToast(
+        `Foto analisada via ${analysis.modelMode} (QC: ${analysis.qcReport.status.toUpperCase()}) e salva na vistoria.`
+      );
       setTimeout(() => setInfoToast(null), 4000);
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : "Erro ao analisar e salvar foto.");
@@ -437,6 +454,37 @@ export function InspectionWorkspace() {
     setTimeout(() => setInfoToast(null), 3500);
   }
 
+  async function handleCreateManualFinding(payload: {
+    classCode: string;
+    polygonNorm: number[][];
+    notes: string;
+  }) {
+    setErrorBanner(null);
+    const u = await ensureSignedIn();
+    if (!u) return;
+
+    if (!activeInspection || !activeImage || activeInspection.id === "showcase-demo") {
+      setErrorBanner(
+        "Envie uma foto real (ou crie uma vistoria) antes de salvar anotações manuais de coleta BR."
+      );
+      return;
+    }
+
+    const findingId = await createManualFindingDoc(u.uid, {
+      inspectionId: activeInspection.id,
+      imageId: activeImage.id,
+      classCode: payload.classCode,
+      polygonNorm: payload.polygonNorm,
+      reviewerName: u.displayName || activeInspection.inspector_name || "Eng. Inspetor",
+      reviewerNotes: payload.notes,
+    });
+    setSelectedFindingId(findingId);
+    setInfoToast("Polígono manual salvo e marcado como Ground Truth para Active Learning!");
+    setTimeout(() => setInfoToast(null), 4000);
+  }
+
+  const isProductionModelActive = Boolean(loadedOnnx || remoteEndpointUrl);
+
   return (
     <div className="min-h-screen flex flex-col">
       {/* Top Header */}
@@ -451,16 +499,28 @@ export function InspectionWorkspace() {
                 Deep Learning BIM · Inspeção Predial de Alta Confiabilidade
               </h1>
               <p className="text-[11px] text-slate-300">
-                Segmentação de Patologias, Matriz GUT ABNT NBR 16747 e Visualizador 3D BIM/IFC
+                Segmentação ONNX, Coleta BR Active Learning, Matriz GUT NBR 16747 e 3D BIM/IFC
               </p>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <div className="hidden xl:flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-800/80 px-3 py-1.5 text-xs">
-              <ShieldCheck className="h-4 w-4 text-emerald-400" />
-              <span className="font-mono text-slate-200">RF-DETR-Seg · T=1.15</span>
-            </div>
+            <button
+              type="button"
+              onClick={() => setActiveTab("model")}
+              className="hidden xl:flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-800/80 px-3 py-1.5 text-xs hover:bg-slate-700"
+            >
+              <ShieldCheck
+                className={`h-4 w-4 ${isProductionModelActive ? "text-emerald-400" : "text-amber-400"}`}
+              />
+              <span className="font-mono text-slate-200">
+                {loadedOnnx
+                  ? `ONNX · ${loadedOnnx.metadata.model_version.slice(0, 22)}`
+                  : remoteEndpointUrl
+                    ? "ONNX Cloud API · Ativo"
+                    : "RF-DETR-Seg · Conectar ONNX"}
+              </span>
+            </button>
 
             {authReady && user ? (
               <div className="flex items-center gap-2">
@@ -500,16 +560,40 @@ export function InspectionWorkspace() {
       </header>
 
       {/* Banner de transparência do modelo ativo */}
-      <div className="border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-900">
-        <div className="mx-auto flex max-w-7xl items-center gap-2">
-          <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
-          <span>
-            <strong>Transparência de Confiabilidade:</strong> Modo Diagnóstico Preview ativo até o
-            treino GPU da Fase 2 (todos os novos achados exigem revisão técnica). Metas Quality Gate:
-            mAP@50 Mask ≥ 72%, Recall Crítico ≥ 85%, FPR Saudável ≤ 5%, ECE ≤ 0.05.
-          </span>
+      {isProductionModelActive ? (
+        <div className="border-b border-emerald-200 bg-emerald-50 px-4 py-2 text-xs text-emerald-900">
+          <div className="mx-auto flex max-w-7xl items-center gap-2">
+            <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-600" />
+            <span>
+              <strong>Motor de Inferência Real Conectado:</strong>{" "}
+              {loadedOnnx
+                ? `ONNX Runtime Web (${loadedOnnx.provider}) executando ${loadedOnnx.metadata.model_version} (T=${loadedOnnx.metadata.temperature}).`
+                : `Gateway Cloud API (/api/infer) conectado em ${remoteEndpointUrl}.`}{" "}
+              Roteamento calibrado de 3 zonas ativo.
+            </span>
+          </div>
         </div>
-      </div>
+      ) : (
+        <div className="border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-900">
+          <div className="mx-auto flex max-w-7xl items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
+              <span>
+                <strong>Transparência de Confiabilidade:</strong> Modo Diagnóstico Preview ativo até
+                carregar o <code className="font-mono">.onnx</code> treinado no Colab/Drive (todos
+                os novos achados exigem revisão técnica).
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActiveTab("model")}
+              className="rounded border border-amber-300 bg-white px-2.5 py-0.5 text-[11px] font-semibold text-amber-900 hover:bg-amber-100"
+            >
+              Conectar Modelo ONNX →
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Fallback de autenticação em iframe embarcado / popup bloqueado */}
       {standaloneLink && (
@@ -626,6 +710,14 @@ export function InspectionWorkspace() {
                 <Download className="h-4 w-4" />
                 Baixar Pacote .bcfzip
               </button>
+              <button
+                type="button"
+                onClick={() => openNbr16747PrintableReport(activeInspection)}
+                className="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+              >
+                <FileText className="h-4 w-4 text-blue-600" />
+                Laudo NBR 16747 (PDF)
+              </button>
             </div>
           )}
         </aside>
@@ -645,12 +737,12 @@ export function InspectionWorkspace() {
                     </p>
                   </div>
 
-                  {/* Tabs: 2D / 3D BIM / Matriz GUT */}
-                  <div className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-xs">
+                  {/* Tabs: 2D / 3D BIM / Matriz GUT / Coleta BR / Modelo ONNX */}
+                  <div className="inline-flex flex-wrap rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-xs">
                     <button
                       type="button"
                       onClick={() => setActiveTab("inspect2d")}
-                      className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 font-semibold transition ${
+                      className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 font-semibold transition ${
                         activeTab === "inspect2d"
                           ? "bg-white text-slate-900 shadow-sm"
                           : "text-slate-600 hover:text-slate-900"
@@ -662,19 +754,19 @@ export function InspectionWorkspace() {
                     <button
                       type="button"
                       onClick={() => setActiveTab("bim3d")}
-                      className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 font-semibold transition ${
+                      className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 font-semibold transition ${
                         activeTab === "bim3d"
                           ? "bg-white text-blue-700 shadow-sm"
                           : "text-slate-600 hover:text-slate-900"
                       }`}
                     >
                       <Box className="h-3.5 w-3.5" />
-                      Visualizador 3D BIM/IFC
+                      3D BIM/IFC
                     </button>
                     <button
                       type="button"
                       onClick={() => setActiveTab("gut")}
-                      className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 font-semibold transition ${
+                      className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 font-semibold transition ${
                         activeTab === "gut"
                           ? "bg-white text-red-700 shadow-sm"
                           : "text-slate-600 hover:text-slate-900"
@@ -682,6 +774,30 @@ export function InspectionWorkspace() {
                     >
                       <ListOrdered className="h-3.5 w-3.5" />
                       Matriz GUT ({gutRankedFindings.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab("activelearning")}
+                      className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 font-semibold transition ${
+                        activeTab === "activelearning"
+                          ? "bg-white text-emerald-700 shadow-sm"
+                          : "text-slate-600 hover:text-slate-900"
+                      }`}
+                    >
+                      <Database className="h-3.5 w-3.5" />
+                      Coleta BR
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab("model")}
+                      className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 font-semibold transition ${
+                        activeTab === "model"
+                          ? "bg-white text-indigo-700 shadow-sm"
+                          : "text-slate-600 hover:text-slate-900"
+                      }`}
+                    >
+                      <Cpu className="h-3.5 w-3.5" />
+                      Modelo ONNX
                     </button>
                   </div>
                 </div>
@@ -766,7 +882,21 @@ export function InspectionWorkspace() {
               </div>
 
               {/* Conteúdo da Aba Ativa */}
-              {activeTab === "bim3d" ? (
+              {activeTab === "model" ? (
+                <ModelControlPanel
+                  remoteEndpointUrl={remoteEndpointUrl}
+                  onChangeRemoteEndpointUrl={setRemoteEndpointUrl}
+                  onModelStateChange={setLoadedOnnx}
+                />
+              ) : activeTab === "activelearning" ? (
+                <ActiveLearningPanel
+                  inspections={displayedInspections}
+                  onJumpToDrawMode={() => {
+                    setActiveTab("inspect2d");
+                    setDrawMode(true);
+                  }}
+                />
+              ) : activeTab === "bim3d" ? (
                 <BimViewer3D
                   images={activeInspection.images}
                   selectedGuid={ifcGuid}
@@ -864,7 +994,10 @@ export function InspectionWorkspace() {
                     <MaskCanvas
                       image={activeImage}
                       selectedFindingId={selectedFinding?.id ?? null}
+                      drawMode={drawMode}
+                      onToggleDrawMode={setDrawMode}
                       onSelectFinding={(f) => setSelectedFindingId(f.id)}
+                      onCreateManualFinding={handleCreateManualFinding}
                     />
                   </div>
                   <div className="xl:col-span-4">

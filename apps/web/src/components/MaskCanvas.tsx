@@ -1,14 +1,34 @@
 "use client";
 
-import { useState } from "react";
-import { AlertTriangle, CheckCircle2, Eye, EyeOff, Layers, ShieldAlert } from "lucide-react";
+import { useRef, useState } from "react";
+import {
+  AlertTriangle,
+  Check,
+  CheckCircle2,
+  Eye,
+  EyeOff,
+  Layers,
+  PenTool,
+  ShieldAlert,
+  Undo2,
+  X,
+} from "lucide-react";
 import { resolveImageUrl } from "@/lib/api";
+import { BRAZILIAN_FINISHING_CODES } from "@/lib/activeLearningExport";
+import { OFFICIAL_TAXONOMY } from "@/lib/taxonomy";
 import type { DecisionZone, FindingRead, InspectionImageRead } from "@/lib/types";
 
 interface MaskCanvasProps {
   image: InspectionImageRead;
   selectedFindingId: string | null;
+  drawMode?: boolean;
+  onToggleDrawMode?: (enabled: boolean) => void;
   onSelectFinding: (finding: FindingRead) => void;
+  onCreateManualFinding?: (payload: {
+    classCode: string;
+    polygonNorm: number[][];
+    notes: string;
+  }) => Promise<void>;
 }
 
 const QC_BADGE: Record<
@@ -32,10 +52,24 @@ const QC_BADGE: Record<
   },
 };
 
-export function MaskCanvas({ image, selectedFindingId, onSelectFinding }: MaskCanvasProps) {
+export function MaskCanvas({
+  image,
+  selectedFindingId,
+  drawMode = false,
+  onToggleDrawMode,
+  onSelectFinding,
+  onCreateManualFinding,
+}: MaskCanvasProps) {
   const [maskOpacity, setMaskOpacity] = useState<number>(0.36);
   const [showMasks, setShowMasks] = useState<boolean>(true);
   const [zoneFilter, setZoneFilter] = useState<"all" | DecisionZone>("all");
+
+  // Estado do modo de desenho manual de polígono (Coleta Proprietária BR)
+  const [draftPoints, setDraftPoints] = useState<number[][]>([]);
+  const [manualClassCode, setManualClassCode] = useState<string>("tile_detachment_crack");
+  const [manualNotes, setManualNotes] = useState<string>("");
+  const [savingManual, setSavingManual] = useState<boolean>(false);
+  const viewportRef = useRef<HTMLDivElement | null>(null);
 
   const visibleFindings = image.findings.filter((f) => {
     if (f.review_status === "false_positive") return false;
@@ -45,6 +79,39 @@ export function MaskCanvas({ image, selectedFindingId, onSelectFinding }: MaskCa
 
   const qcMeta = QC_BADGE[image.qc_status];
   const QcIcon = qcMeta.icon;
+
+  const finishingClasses = OFFICIAL_TAXONOMY.filter((c) =>
+    BRAZILIAN_FINISHING_CODES.has(c.code)
+  );
+  const otherClasses = OFFICIAL_TAXONOMY.filter(
+    (c) => !BRAZILIAN_FINISHING_CODES.has(c.code)
+  );
+
+  function handleCanvasClick(e: React.MouseEvent<SVGSVGElement>) {
+    if (!drawMode) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const nx = Number(Math.max(0.005, Math.min(0.995, (e.clientX - rect.left) / rect.width)).toFixed(4));
+    const ny = Number(Math.max(0.005, Math.min(0.995, (e.clientY - rect.top) / rect.height)).toFixed(4));
+    setDraftPoints((prev) => [...prev, [nx, ny]]);
+  }
+
+  async function handleSavePolygon() {
+    if (!onCreateManualFinding || draftPoints.length < 3) return;
+    setSavingManual(true);
+    try {
+      await onCreateManualFinding({
+        classCode: manualClassCode,
+        polygonNorm: draftPoints,
+        notes: manualNotes,
+      });
+      setDraftPoints([]);
+      setManualNotes("");
+      onToggleDrawMode?.(false);
+    } finally {
+      setSavingManual(false);
+    }
+  }
 
   return (
     <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
@@ -68,7 +135,7 @@ export function MaskCanvas({ image, selectedFindingId, onSelectFinding }: MaskCa
           </span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2">
           <div className="flex items-center gap-1.5 text-xs text-slate-600">
             <Layers className="h-3.5 w-3.5" />
             <input
@@ -79,7 +146,7 @@ export function MaskCanvas({ image, selectedFindingId, onSelectFinding }: MaskCa
               value={maskOpacity}
               onChange={(e) => setMaskOpacity(Number(e.target.value))}
               aria-label="Opacidade das máscaras"
-              className="w-20 accent-blue-600"
+              className="w-16 accent-blue-600"
             />
           </div>
           <select
@@ -87,7 +154,7 @@ export function MaskCanvas({ image, selectedFindingId, onSelectFinding }: MaskCa
             onChange={(e) => setZoneFilter(e.target.value as "all" | DecisionZone)}
             className="rounded-md border border-slate-200 bg-white px-2 py-1 text-xs text-slate-700"
           >
-            <option value="all">Todas as zonas ({image.findings.length})</option>
+            <option value="all">Todas ({image.findings.length})</option>
             <option value="confirmed">Confirmados</option>
             <option value="needs_review">Revisão obrigatória</option>
           </select>
@@ -97,10 +164,98 @@ export function MaskCanvas({ image, selectedFindingId, onSelectFinding }: MaskCa
             className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
           >
             {showMasks ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
-            {showMasks ? "Ocultar máscaras" : "Mostrar máscaras"}
+            {showMasks ? "Ocultar" : "Mostrar"}
           </button>
+          {onCreateManualFinding && (
+            <button
+              type="button"
+              onClick={() => {
+                setDraftPoints([]);
+                onToggleDrawMode?.(!drawMode);
+              }}
+              className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-semibold transition ${
+                drawMode
+                  ? "bg-emerald-600 text-white hover:bg-emerald-700"
+                  : "border border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
+              }`}
+            >
+              <PenTool className="h-3.5 w-3.5" />
+              {drawMode ? "Sair do Desenho" : "Desenhar Polígono (Coleta BR)"}
+            </button>
+          )}
         </div>
       </div>
+
+      {/* Barra de Anotação Manual de Polígono (Coleta Proprietária BR) */}
+      {drawMode && (
+        <div className="rounded-lg border border-emerald-300 bg-emerald-50/80 p-3 space-y-2.5 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-bold text-emerald-950">
+              Modo Anotação Manual (Ground Truth · Active Learning): clique sobre a foto para marcar
+              vértices ({draftPoints.length} pontos)
+            </span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={draftPoints.length === 0}
+                onClick={() => setDraftPoints((p) => p.slice(0, -1))}
+                className="inline-flex items-center gap-1 rounded border border-emerald-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+              >
+                <Undo2 className="h-3 w-3" />
+                Desfazer
+              </button>
+              <button
+                type="button"
+                disabled={draftPoints.length === 0}
+                onClick={() => setDraftPoints([])}
+                className="inline-flex items-center gap-1 rounded border border-emerald-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+              >
+                <X className="h-3 w-3" />
+                Limpar
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-12">
+            <select
+              value={manualClassCode}
+              onChange={(e) => setManualClassCode(e.target.value)}
+              className="sm:col-span-5 rounded-md border border-emerald-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800"
+            >
+              <optgroup label="Acabamentos, Pisos, Pinturas e Esquadrias (Prioridade BR)">
+                {finishingClasses.map((c) => (
+                  <option key={c.code} value={c.code}>
+                    {c.label_pt} ({c.code})
+                  </option>
+                ))}
+              </optgroup>
+              <optgroup label="Estrutural, Umidade e Instalações">
+                {otherClasses.map((c) => (
+                  <option key={c.code} value={c.code}>
+                    {c.label_pt} ({c.code})
+                  </option>
+                ))}
+              </optgroup>
+            </select>
+            <input
+              type="text"
+              value={manualNotes}
+              onChange={(e) => setManualNotes(e.target.value)}
+              placeholder="Observação técnica (ex.: placa solta som cavo, rejunte esfarelado)"
+              className="sm:col-span-4 rounded-md border border-emerald-300 bg-white px-2.5 py-1.5 text-xs"
+            />
+            <button
+              type="button"
+              disabled={draftPoints.length < 3 || savingManual}
+              onClick={() => void handleSavePolygon()}
+              className="sm:col-span-3 inline-flex items-center justify-center gap-1.5 rounded-md bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
+            >
+              <Check className="h-3.5 w-3.5" />
+              {savingManual ? "Salvando..." : "Salvar Polígono"}
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Vínculo BIM/IFC e alertas de qualidade */}
       {(image.ifc_element_guid || image.storey || image.space_name) && (
@@ -113,6 +268,9 @@ export function MaskCanvas({ image, selectedFindingId, onSelectFinding }: MaskCa
           )}
           {image.storey && <span>Pavimento: {image.storey}</span>}
           {image.space_name && <span>Ambiente: {image.space_name}</span>}
+          <span className="ml-auto rounded bg-white/80 px-2 py-0.5 font-mono text-[10px] text-slate-600 border border-blue-100">
+            {image.model_version} · {image.model_mode}
+          </span>
         </div>
       )}
 
@@ -128,7 +286,10 @@ export function MaskCanvas({ image, selectedFindingId, onSelectFinding }: MaskCa
       )}
 
       {/* Viewport da Foto + Sobreposição Vetorial SVG */}
-      <div className="relative w-full overflow-hidden rounded-lg border border-slate-200 bg-slate-950">
+      <div
+        ref={viewportRef}
+        className="relative w-full overflow-hidden rounded-lg border border-slate-200 bg-slate-950"
+      >
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img
           src={
@@ -140,61 +301,108 @@ export function MaskCanvas({ image, selectedFindingId, onSelectFinding }: MaskCa
           className="block w-full h-auto max-h-[560px] object-contain mx-auto select-none"
         />
 
-        {showMasks && (
+        {(showMasks || drawMode) && (
           <svg
             viewBox="0 0 1000 1000"
             preserveAspectRatio="none"
-            className="absolute inset-0 h-full w-full pointer-events-none"
+            onClick={handleCanvasClick}
+            className={`absolute inset-0 h-full w-full ${
+              drawMode ? "cursor-crosshair pointer-events-auto" : "pointer-events-none"
+            }`}
           >
-            {visibleFindings.map((finding) => {
-              const isSelected = finding.id === selectedFindingId;
-              const points = finding.polygon_norm
-                .map(([nx, ny]) => `${(nx * 1000).toFixed(1)},${(ny * 1000).toFixed(1)}`)
-                .join(" ");
-              const [firstX, firstY] = finding.polygon_norm[0] ?? [0.05, 0.05];
-              return (
-                <g
-                  key={finding.id}
-                  className="pointer-events-auto cursor-pointer"
-                  onClick={() => onSelectFinding(finding)}
-                >
-                  <polygon
-                    points={points}
-                    fill={finding.color_hex}
-                    fillOpacity={isSelected ? Math.min(0.65, maskOpacity + 0.2) : maskOpacity}
-                    stroke={isSelected ? "#ffffff" : finding.color_hex}
-                    strokeWidth={isSelected ? 4.5 : 2.5}
-                    strokeDasharray={finding.decision_zone === "needs_review" ? "8 4" : undefined}
-                  />
-                  <rect
-                    x={Math.min(720, firstX * 1000)}
-                    y={Math.max(4, firstY * 1000 - 26)}
-                    width={275}
-                    height={24}
-                    rx={4}
-                    fill={finding.color_hex}
-                    fillOpacity={0.92}
-                  />
-                  <text
-                    x={Math.min(720, firstX * 1000) + 8}
-                    y={Math.max(4, firstY * 1000 - 26) + 16}
-                    fill="#ffffff"
-                    fontSize={13}
-                    fontWeight={600}
+            {showMasks &&
+              visibleFindings.map((finding) => {
+                const isSelected = finding.id === selectedFindingId;
+                const points = finding.polygon_norm
+                  .map(([nx, ny]) => `${(nx * 1000).toFixed(1)},${(ny * 1000).toFixed(1)}`)
+                  .join(" ");
+                const [firstX, firstY] = finding.polygon_norm[0] ?? [0.05, 0.05];
+                return (
+                  <g
+                    key={finding.id}
+                    className={drawMode ? "pointer-events-none opacity-60" : "pointer-events-auto cursor-pointer"}
+                    onClick={(e) => {
+                      if (drawMode) return;
+                      e.stopPropagation();
+                      onSelectFinding(finding);
+                    }}
                   >
-                    {finding.label_pt.slice(0, 24)} · {(finding.confidence_calibrated * 100).toFixed(0)}%
-                  </text>
-                </g>
-              );
-            })}
+                    <polygon
+                      points={points}
+                      fill={finding.color_hex}
+                      fillOpacity={isSelected ? Math.min(0.65, maskOpacity + 0.2) : maskOpacity}
+                      stroke={isSelected ? "#ffffff" : finding.color_hex}
+                      strokeWidth={isSelected ? 4.5 : 2.5}
+                      strokeDasharray={finding.decision_zone === "needs_review" ? "8 4" : undefined}
+                    />
+                    <rect
+                      x={Math.min(720, firstX * 1000)}
+                      y={Math.max(4, firstY * 1000 - 26)}
+                      width={275}
+                      height={24}
+                      rx={4}
+                      fill={finding.color_hex}
+                      fillOpacity={0.92}
+                    />
+                    <text
+                      x={Math.min(720, firstX * 1000) + 8}
+                      y={Math.max(4, firstY * 1000 - 26) + 16}
+                      fill="#ffffff"
+                      fontSize={13}
+                      fontWeight={600}
+                    >
+                      {finding.label_pt.slice(0, 24)} · {(finding.confidence_calibrated * 100).toFixed(0)}%
+                    </text>
+                  </g>
+                );
+              })}
+
+            {/* Polígono em desenho manual */}
+            {drawMode && draftPoints.length > 0 && (
+              <g className="pointer-events-none">
+                {draftPoints.length >= 3 ? (
+                  <polygon
+                    points={draftPoints
+                      .map(([nx, ny]) => `${(nx * 1000).toFixed(1)},${(ny * 1000).toFixed(1)}`)
+                      .join(" ")}
+                    fill="#10B981"
+                    fillOpacity={0.32}
+                    stroke="#10B981"
+                    strokeWidth={3.5}
+                    strokeDasharray="6 4"
+                  />
+                ) : (
+                  <polyline
+                    points={draftPoints
+                      .map(([nx, ny]) => `${(nx * 1000).toFixed(1)},${(ny * 1000).toFixed(1)}`)
+                      .join(" ")}
+                    fill="none"
+                    stroke="#10B981"
+                    strokeWidth={3.5}
+                    strokeDasharray="6 4"
+                  />
+                )}
+                {draftPoints.map(([nx, ny], i) => (
+                  <circle
+                    key={i}
+                    cx={nx * 1000}
+                    cy={ny * 1000}
+                    r={8}
+                    fill="#ffffff"
+                    stroke="#059669"
+                    strokeWidth={3}
+                  />
+                ))}
+              </g>
+            )}
           </svg>
         )}
       </div>
 
       <p className="text-[11px] text-slate-500">
         Contorno contínuo = <span className="font-semibold text-slate-700">Confirmado</span> · Contorno tracejado ={" "}
-        <span className="font-semibold text-amber-700">Revisão Humana Obrigatória</span>. Clique sobre qualquer máscara
-        para auditar no painel técnico.
+        <span className="font-semibold text-amber-700">Revisão Humana Obrigatória</span>. Use{" "}
+        <strong>Desenhar Polígono (Coleta BR)</strong> para rotular novos acabamentos e alimentar o Active Learning.
       </p>
     </div>
   );

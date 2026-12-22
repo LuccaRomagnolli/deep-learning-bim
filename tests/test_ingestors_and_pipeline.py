@@ -250,3 +250,76 @@ def test_full_build_curated_release_pipeline(tmp_path: Path) -> None:
     ok, errors = verify_shards(out_root / "shards" / "v1.0.0-test")
     assert ok is True
     assert errors == []
+
+
+def test_export_hitl_cli_and_brazilian_coverage(tmp_path: Path) -> None:
+    import base64
+
+    from ml.data_engine.cli import main as cli_main
+
+    img_path = tmp_path / "sample_br.png"
+    _save_sharp_photo(img_path, seed=99, draw_bar=(20, 40, 220, 340))
+    b64 = base64.b64encode(img_path.read_bytes()).decode("ascii")
+    data_url = f"data:image/png;base64,{b64}"
+
+    bundle = {
+        "inspections": [
+            {"id": "insp-1", "title": "Vistoria Acabamento", "siteId": "OBRA-BR-01"}
+        ],
+        "images": [
+            {
+                "id": "img-1",
+                "inspectionId": "insp-1",
+                "imageDataUrl": data_url,
+                "width": 640,
+                "height": 640,
+            },
+            {
+                "id": "img-2",
+                "inspectionId": "insp-1",
+                "imageDataUrl": data_url,
+                "width": 640,
+                "height": 640,
+            },
+        ],
+        "findings": [
+            {
+                "id": "f-1",
+                "inspectionId": "insp-1",
+                "imageId": "img-1",
+                "classCode": "crack_structural",
+                "correctedClassCode": "tile_detachment_crack",
+                "polygonNormJson": json.dumps([[0.1, 0.1], [0.5, 0.1], [0.5, 0.5], [0.1, 0.5]]),
+                "reviewStatus": "reclassified",
+                "eligibleForActiveLearning": True,
+            },
+            {
+                "id": "f-2",
+                "inspectionId": "insp-1",
+                "imageId": "img-2",
+                "classCode": "paint_blistering_peeling",
+                "correctedClassCode": "",
+                "polygonNormJson": json.dumps([[0.2, 0.2], [0.4, 0.2], [0.4, 0.4], [0.2, 0.4]]),
+                "reviewStatus": "false_positive",
+                "eligibleForActiveLearning": True,
+            },
+        ],
+    }
+
+    bundle_path = tmp_path / "hitl_bundle.json"
+    bundle_path.write_text(json.dumps(bundle), encoding="utf-8")
+    out_dir = tmp_path / "hitl_coco"
+
+    rc = cli_main(["export-hitl", "--bundle-json", str(bundle_path), "--output-dir", str(out_dir)])
+    assert rc == 0
+
+    report = json.loads((out_dir / "proprietary_batch_report.json").read_text(encoding="utf-8"))
+    assert report["total_images"] == 2
+    assert report["total_annotations"] == 1
+    assert report["verified_hard_negatives"] == 1
+    assert report["brazilian_finishing_annotations"] == 1
+    assert report["unique_sites_count"] == 1
+    ceramic = next(c for c in report["per_class"] if c["code"] == "tile_detachment_crack")
+    assert ceramic["count"] == 1
+    assert ceramic["is_brazilian_finishing"] is True
+
