@@ -13,9 +13,9 @@ dataset:
 
 training:
   epochs: 60
-  batch_size: 8
-  grad_accum_steps: 4
-  image_size: 672
+  batch_size: 2
+  grad_accum_steps: 16
+  image_size: 432
   learning_rate: 1.0e-4
   lr_encoder: 5.0e-5
   weight_decay: 1.0e-4

@@ -283,6 +283,8 @@ def run_training_pipeline(
     dry_run: bool = False,
     epochs_override: int | None = None,
     batch_size_override: int | None = None,
+    grad_accum_override: int | None = None,
+    image_size_override: int | None = None,
     export_onnx_dir: Path | None = None,
 ) -> dict:
     """Valida dados antes de gastar GPU, executa treino, sincroniza checkpoint e opcionalmente exporta ONNX."""
@@ -291,6 +293,10 @@ def run_training_pipeline(
         config.training.epochs = epochs_override
     if batch_size_override is not None:
         config.training.batch_size = batch_size_override
+    if grad_accum_override is not None:
+        config.training.grad_accum_steps = grad_accum_override
+    if image_size_override is not None:
+        config.training.image_size = image_size_override
 
     taxonomy = load_taxonomy(config.dataset.taxonomy_path)
     set_deterministic_seed(config.seed)
@@ -327,6 +333,8 @@ def run_training_pipeline(
         "dry_run": dry_run,
         "epochs": config.training.epochs,
         "batch_size": config.training.batch_size,
+        "grad_accum_steps": config.training.grad_accum_steps,
+        "image_size": config.training.image_size,
         "validation": validation_summary,
     }
 
@@ -372,6 +380,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output-dir", type=Path, default=Path("models/checkpoints/run_local"))
     parser.add_argument("--epochs", type=int, default=None, help="Sobrescreve número de épocas.")
     parser.add_argument("--batch-size", type=int, default=None, help="Sobrescreve batch_size.")
+    parser.add_argument("--grad-accum-steps", type=int, default=None, help="Sobrescreve grad_accum_steps.")
+    parser.add_argument("--image-size", type=int, default=None, help="Sobrescreve image_size (múltiplo de 36).")
     parser.add_argument(
         "--export-onnx-dir",
         type=Path,
@@ -386,6 +396,8 @@ def main(argv: list[str] | None = None) -> int:
         dry_run=args.dry_run,
         epochs_override=args.epochs,
         batch_size_override=args.batch_size,
+        grad_accum_override=args.grad_accum_steps,
+        image_size_override=args.image_size,
         export_onnx_dir=args.export_onnx_dir,
     )
     print(json.dumps(meta, indent=2, ensure_ascii=False))
