@@ -1,17 +1,22 @@
-"""Testes para adaptadores de ingestão (dacl10k, S2DS, ConcreteCrackSeg, StructDamage) e build-release."""
+"""Testes para adaptadores (dacl10k, S2DS, SDNET2018, CrackSeg, StructDamage), HITL exporter e build-release."""
 
 from __future__ import annotations
 
+import base64
+import io
 import json
 from pathlib import Path
 
 import numpy as np
+import pytest
 from PIL import Image, ImageDraw, ImageFilter
 
+from ml.data_engine.firestore_exporter import export_hitl_records_to_coco
 from ml.data_engine.ingestors import (
     ConcreteCrackSegIngestor,
     Dacl10kIngestor,
     S2DSIngestor,
+    SDNET2018HardNegativeIngestor,
     StructDamageHardNegativeIngestor,
 )
 from ml.data_engine.pipeline import build_curated_release
@@ -71,8 +76,12 @@ def test_dacl10k_ingestor_maps_classes_and_ignores_graffiti(tmp_path: Path) -> N
     assert coco["images"][0]["site_id"] == "dacl10k_bridge01"
 
 
-def test_s2ds_and_concrete_crack_seg_mask_to_polygons(tmp_path: Path) -> None:
-    # S2DS com máscara indexada (1=crack, 2=spalling) + imagem limpa (hard negative)
+def test_s2ds_commercial_lock_and_mask_to_polygons(tmp_path: Path) -> None:
+    # S2DS é estritamente acadêmico -> modo commercial_only=True deve bloquear!
+    with pytest.raises(PermissionError):
+        S2DSIngestor(commercial_only=True)
+
+    # Em modo benchmark acadêmico (commercial_only=False) funciona normalmente
     s2ds_dir = tmp_path / "s2ds"
     _save_sharp_photo(s2ds_dir / "images" / "siteA_01.png", seed=21)
     _save_sharp_photo(s2ds_dir / "images" / "siteB_01.png", seed=22)
@@ -86,14 +95,14 @@ def test_s2ds_and_concrete_crack_seg_mask_to_polygons(tmp_path: Path) -> None:
         s2ds_dir / "masks" / "siteB_01.png"
     )
 
-    s2ds_coco, s2ds_rep = S2DSIngestor().ingest(s2ds_dir)
+    s2ds_coco, s2ds_rep = S2DSIngestor(commercial_only=False).ingest(s2ds_dir)
     assert s2ds_rep.images_ingested == 2
     assert s2ds_rep.annotations_ingested == 2
     assert s2ds_rep.hard_negatives_ingested == 1
     assert set(s2ds_rep.class_counts.keys()) == {"crack_structural", "spalling"}
     assert len(s2ds_coco["annotations"][0]["segmentation"][0]) >= 6
 
-    # Concrete Crack Seg com máscara binária (0/255)
+    # Concrete Crack Seg (CC-BY-4.0 comercial)
     crack_dir = tmp_path / "crackseg"
     _save_sharp_photo(crack_dir / "images" / "wall01_a.png", seed=31)
     _save_sharp_photo(crack_dir / "images" / "wall02_neg.png", seed=32)
@@ -113,8 +122,54 @@ def test_s2ds_and_concrete_crack_seg_mask_to_polygons(tmp_path: Path) -> None:
     assert c_coco["images"][1]["is_negative_verified"] is True
 
 
+def test_sdnet2018_and_firestore_active_learning_exporter(tmp_path: Path) -> None:
+    sdnet_dir = tmp_path / "sdnet2018"
+    _save_sharp_photo(sdnet_dir / "W" / "UW" / "7001-1.jpg", seed=51)
+    _save_sharp_photo(sdnet_dir / "D" / "UD" / "7002-1.jpg", seed=52)
+    _save_sharp_photo(sdnet_dir / "W" / "CW" / "7003-1.jpg", seed=53)  # Cracked -> ignorada pelo hard-neg ingestor
+
+    coco_sd, rep_sd = SDNET2018HardNegativeIngestor().ingest(sdnet_dir)
+    assert rep_sd.hard_negatives_ingested == 2
+    assert coco_sd["images"][0]["site_id"].startswith("sdnet2018_")
+
+    # Testa ponte Active Learning Firestore -> COCO-Seg (1 reclassificado + 1 falso positivo -> hard negative)
+    buf = io.BytesIO()
+    Image.new("RGB", (600, 600), (160, 160, 160)).save(buf, format="PNG")
+    data_url = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+    out_hitl = tmp_path / "hitl_coco"
+    hitl_coco = export_hitl_records_to_coco(
+        inspections=[{"id": "insp1", "siteId": "OBRA-SP-2026"}],
+        images=[
+            {"id": "im1", "inspectionId": "insp1", "imageDataUrl": data_url, "width": 600, "height": 600},
+            {"id": "im2", "inspectionId": "insp1", "imageDataUrl": data_url, "width": 600, "height": 600},
+        ],
+        findings=[
+            {
+                "imageId": "im1",
+                "classCode": "water_infiltration",
+                "correctedClassCode": "efflorescence",
+                "reviewStatus": "reclassified",
+                "eligibleForActiveLearning": True,
+                "polygonNormJson": json.dumps([[0.1, 0.1], [0.5, 0.1], [0.5, 0.5], [0.1, 0.5]]),
+            },
+            {
+                "imageId": "im2",
+                "classCode": "crack_structural",
+                "reviewStatus": "false_positive",
+                "eligibleForActiveLearning": True,
+                "polygonNormJson": json.dumps([[0.2, 0.2], [0.4, 0.2], [0.4, 0.4]]),
+            },
+        ],
+        output_dir=out_hitl,
+    )
+    assert len(hitl_coco["images"]) == 2
+    assert len(hitl_coco["annotations"]) == 1
+    assert hitl_coco["annotations"][0]["category_id"] == 7  # efflorescence
+    assert hitl_coco["images"][1]["is_negative_verified"] is True
+
+
 def test_full_build_curated_release_pipeline(tmp_path: Path) -> None:
-    # Monta 3 fontes: dacl10k (com 1 foto borrada e 1 duplicata exata), s2ds e structdamage (hard negatives)
     dacl_dir = tmp_path / "raw_dacl"
     for i in range(6):
         img_p = dacl_dir / "images" / f"bridge{i:02d}_01.png"
@@ -156,18 +211,11 @@ def test_full_build_curated_release_pipeline(tmp_path: Path) -> None:
         encoding="utf-8",
     )
 
-    # Adiciona 1 duplicata exata (mesmos bytes de bridge00_01.png)
+    # Adiciona 1 duplicata exata
     dup_p = dacl_dir / "images" / "bridge00_dup.png"
     dup_p.write_bytes((dacl_dir / "images" / "bridge00_01.png").read_bytes())
     (dacl_dir / "annotations" / "bridge00_dup.json").write_text(
-        json.dumps(
-            {
-                "imageName": "bridge00_dup.png",
-                "imageWidth": 640,
-                "imageHeight": 640,
-                "objects": [],
-            }
-        ),
+        json.dumps({"imageName": "bridge00_dup.png", "imageWidth": 640, "imageHeight": 640, "objects": []}),
         encoding="utf-8",
     )
 
@@ -180,7 +228,6 @@ def test_full_build_curated_release_pipeline(tmp_path: Path) -> None:
             draw_bar=(10 + i * 70, 10 + i * 70, 90 + i * 70, 580),
         )
 
-    # Valida ingestor StructDamage isolado
     _, sd_rep = StructDamageHardNegativeIngestor().ingest(sd_dir)
     assert sd_rep.hard_negatives_ingested == 4
 
