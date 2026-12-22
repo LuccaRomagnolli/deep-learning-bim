@@ -1,8 +1,10 @@
 import type {
   ActiveModelInfo,
+  CriticalityNBR16747,
   FindingRead,
   InspectionImageRead,
   InspectionRead,
+  PathologyOrigin,
   ReviewStatus,
   TaxonomyResponse,
 } from "./types";
@@ -67,6 +69,12 @@ export async function submitFindingReview(
     reviewer_name: string;
     reviewer_notes?: string | null;
     eligible_for_active_learning: boolean;
+    criticality_nbr16747?: CriticalityNBR16747;
+    pathology_origin?: PathologyOrigin;
+    gut_gravity?: number;
+    gut_urgency?: number;
+    gut_tendency?: number;
+    recommended_action?: string | null;
   }
 ): Promise<FindingRead> {
   const res = await fetch(`${API_BASE_URL}/api/v1/findings/${findingId}/review`, {

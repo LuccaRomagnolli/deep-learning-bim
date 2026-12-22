@@ -3,7 +3,13 @@
 import { useEffect, useState } from "react";
 import { Check, ClipboardCheck, RefreshCw, XCircle } from "lucide-react";
 import { submitFindingReview } from "@/lib/api";
-import type { FindingRead, PathologyClass, ReviewStatus } from "@/lib/types";
+import type {
+  CriticalityNBR16747,
+  FindingRead,
+  PathologyClass,
+  PathologyOrigin,
+  ReviewStatus,
+} from "@/lib/types";
 
 interface ReviewPanelProps {
   findings: FindingRead[];
@@ -14,11 +20,10 @@ interface ReviewPanelProps {
   onFindingUpdated: (updated: FindingRead) => void;
 }
 
-const SEVERITY_STYLE: Record<string, string> = {
-  critical: "bg-red-100 text-red-800 border-red-200",
-  high: "bg-orange-100 text-orange-800 border-orange-200",
-  medium: "bg-amber-100 text-amber-800 border-amber-200",
-  low: "bg-slate-100 text-slate-700 border-slate-200",
+const CRIT_STYLE: Record<CriticalityNBR16747, string> = {
+  critico: "bg-red-100 text-red-800 border-red-200",
+  regular: "bg-amber-100 text-amber-800 border-amber-200",
+  minimo: "bg-sky-100 text-sky-800 border-sky-200",
 };
 
 const REVIEW_STYLE: Record<ReviewStatus, { label: string; cls: string }> = {
@@ -38,6 +43,12 @@ export function ReviewPanel({
 }: ReviewPanelProps) {
   const [reviewerName, setReviewerName] = useState(defaultReviewerName);
   const [correctedCode, setCorrectedCode] = useState<string>("");
+  const [criticality, setCriticality] = useState<CriticalityNBR16747>("regular");
+  const [origin, setOrigin] = useState<PathologyOrigin>("endogena");
+  const [gutG, setGutG] = useState<number>(3);
+  const [gutU, setGutU] = useState<number>(3);
+  const [gutT, setGutT] = useState<number>(2);
+  const [recommendedAction, setRecommendedAction] = useState<string>("");
   const [notes, setNotes] = useState<string>("");
   const [activeLearning, setActiveLearning] = useState<boolean>(true);
   const [saving, setSaving] = useState<boolean>(false);
@@ -46,11 +57,19 @@ export function ReviewPanel({
   useEffect(() => {
     if (selectedFinding) {
       setCorrectedCode(selectedFinding.corrected_class_code || selectedFinding.class_code);
+      setCriticality(selectedFinding.criticality_nbr16747);
+      setOrigin(selectedFinding.pathology_origin);
+      setGutG(selectedFinding.gut_gravity);
+      setGutU(selectedFinding.gut_urgency);
+      setGutT(selectedFinding.gut_tendency);
+      setRecommendedAction(selectedFinding.recommended_action || "");
       setNotes(selectedFinding.reviewer_notes || "");
       setActiveLearning(selectedFinding.eligible_for_active_learning ?? true);
       setError(null);
     }
   }, [selectedFinding]);
+
+  const liveGutScore = gutG * gutU * gutT;
 
   async function handleAction(status: Exclude<ReviewStatus, "pending">) {
     if (!selectedFinding) return;
@@ -63,6 +82,12 @@ export function ReviewPanel({
         reviewer_name: reviewerName.trim() || "Eng. Revisor",
         reviewer_notes: notes.trim() || null,
         eligible_for_active_learning: activeLearning,
+        criticality_nbr16747: criticality,
+        pathology_origin: origin,
+        gut_gravity: gutG,
+        gut_urgency: gutU,
+        gut_tendency: gutT,
+        recommended_action: recommendedAction.trim() || null,
       });
       onFindingUpdated(updated);
     } catch (err) {
@@ -73,12 +98,12 @@ export function ReviewPanel({
   }
 
   return (
-    <div className="flex flex-col gap-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-      <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+    <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+      <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
         <div className="flex items-center gap-2">
           <ClipboardCheck className="h-4 w-4 text-blue-600" />
           <h2 className="text-sm font-semibold text-slate-900">
-            Auditoria & Revisão Técnica (HITL)
+            Auditoria NBR 16747 & HITL
           </h2>
         </div>
         <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600">
@@ -87,7 +112,7 @@ export function ReviewPanel({
       </div>
 
       {/* Lista de achados da foto */}
-      <div className="max-h-56 overflow-y-auto space-y-1.5 pr-1">
+      <div className="max-h-44 overflow-y-auto space-y-1.5 pr-1">
         {findings.length === 0 ? (
           <p className="rounded-lg border border-dashed border-slate-200 p-4 text-center text-xs text-slate-500">
             Nenhuma patologia acima do limiar mínimo nesta imagem (possível superfície saudável / Hard Negative).
@@ -101,7 +126,7 @@ export function ReviewPanel({
                 key={f.id}
                 type="button"
                 onClick={() => onSelectFinding(f)}
-                className={`w-full rounded-lg border p-2.5 text-left transition ${
+                className={`w-full rounded-lg border p-2 text-left transition ${
                   active
                     ? "border-blue-500 bg-blue-50/50 ring-1 ring-blue-500/20"
                     : "border-slate-200 hover:bg-slate-50"
@@ -119,16 +144,18 @@ export function ReviewPanel({
                     {revMeta.label}
                   </span>
                 </div>
-                <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] text-slate-600">
+                <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600">
                   <span
-                    className={`rounded border px-1.5 py-0.5 text-[10px] font-medium uppercase ${
-                      SEVERITY_STYLE[f.severity] || SEVERITY_STYLE.low
+                    className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold uppercase ${
+                      CRIT_STYLE[f.criticality_nbr16747]
                     }`}
                   >
-                    {f.severity}
+                    {f.criticality_nbr16747}
                   </span>
-                  <span>Calibrada: {(f.confidence_calibrated * 100).toFixed(1)}%</span>
-                  <span>Área: {(f.mask_area_ratio * 100).toFixed(2)}%</span>
+                  <span className="rounded bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">
+                    GUT {f.gut_score}
+                  </span>
+                  <span>Calib.: {(f.confidence_calibrated * 100).toFixed(0)}%</span>
                 </div>
               </button>
             );
@@ -136,19 +163,106 @@ export function ReviewPanel({
         )}
       </div>
 
-      {/* Formulário de revisão do achado selecionado */}
+      {/* Formulário normativo ABNT NBR 16747 + Revisão HITL */}
       {selectedFinding && (
-        <div className="space-y-3 border-t border-slate-100 pt-3">
-          <div className="rounded-lg bg-slate-50 p-3 text-xs space-y-1">
+        <div className="space-y-2.5 border-t border-slate-100 pt-3">
+          <div className="rounded-lg bg-slate-50 p-2.5 text-xs space-y-1">
             <div className="flex items-center justify-between">
               <span className="font-semibold text-slate-900">{selectedFinding.label_pt}</span>
-              <span className="font-mono text-[11px] text-slate-500">{selectedFinding.class_code}</span>
+              <span className="font-mono text-[10px] text-slate-500">{selectedFinding.class_code}</span>
             </div>
-            <div className="grid grid-cols-2 gap-1 text-[11px] text-slate-600 pt-1">
+            <div className="grid grid-cols-2 gap-1 text-[11px] text-slate-600">
               <span>Bruta: {(selectedFinding.confidence_raw * 100).toFixed(1)}%</span>
               <span>Calibrada: {(selectedFinding.confidence_calibrated * 100).toFixed(1)}%</span>
               <span>Zona: {selectedFinding.decision_zone}</span>
-              <span>Modelo: {selectedFinding.model_version}</span>
+              <span>Área: {(selectedFinding.mask_area_ratio * 100).toFixed(2)}%</span>
+            </div>
+          </div>
+
+          {/* Matriz GUT (G x U x T) & Classificação NBR 16747 */}
+          <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-700">
+                ABNT NBR 16747 · Matriz GUT
+              </span>
+              <span
+                className={`rounded-md px-2 py-0.5 font-mono text-xs font-bold text-white ${
+                  liveGutScore >= 60
+                    ? "bg-red-600"
+                    : liveGutScore >= 20
+                      ? "bg-amber-500"
+                      : "bg-emerald-600"
+                }`}
+              >
+                GUT = {liveGutScore}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-3 gap-1.5">
+              <label className="block text-[10px] font-semibold text-slate-600">
+                Gravidade (G)
+                <select
+                  value={gutG}
+                  onChange={(e) => setGutG(Number(e.target.value))}
+                  className="mt-0.5 w-full rounded border border-slate-200 bg-white px-1.5 py-1 text-xs"
+                >
+                  {[1, 2, 3, 4, 5].map((n) => (
+                    <option key={n} value={n}>{n}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="block text-[10px] font-semibold text-slate-600">
+                Urgência (U)
+                <select
+                  value={gutU}
+                  onChange={(e) => setGutU(Number(e.target.value))}
+                  className="mt-0.5 w-full rounded border border-slate-200 bg-white px-1.5 py-1 text-xs"
+                >
+                  {[1, 2, 3, 4, 5].map((n) => (
+                    <option key={n} value={n}>{n}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="block text-[10px] font-semibold text-slate-600">
+                Tendência (T)
+                <select
+                  value={gutT}
+                  onChange={(e) => setGutT(Number(e.target.value))}
+                  className="mt-0.5 w-full rounded border border-slate-200 bg-white px-1.5 py-1 text-xs"
+                >
+                  {[1, 2, 3, 4, 5].map((n) => (
+                    <option key={n} value={n}>{n}</option>
+                  ))}
+                </select>
+              </label>
+            </div>
+
+            <div className="grid grid-cols-2 gap-1.5">
+              <label className="block text-[10px] font-semibold text-slate-600">
+                Criticidade NBR 16747
+                <select
+                  value={criticality}
+                  onChange={(e) => setCriticality(e.target.value as CriticalityNBR16747)}
+                  className="mt-0.5 w-full rounded border border-slate-200 bg-white px-1.5 py-1 text-xs"
+                >
+                  <option value="critico">Crítico</option>
+                  <option value="regular">Regular</option>
+                  <option value="minimo">Mínimo</option>
+                </select>
+              </label>
+              <label className="block text-[10px] font-semibold text-slate-600">
+                Origem da Anomalia
+                <select
+                  value={origin}
+                  onChange={(e) => setOrigin(e.target.value as PathologyOrigin)}
+                  className="mt-0.5 w-full rounded border border-slate-200 bg-white px-1.5 py-1 text-xs"
+                >
+                  <option value="endogena">Endógena (Proj./Exec.)</option>
+                  <option value="exogena">Exógena (Clima/Terc.)</option>
+                  <option value="natural">Natural (Envelhec.)</option>
+                  <option value="funcional">Funcional (Uso/Manut.)</option>
+                </select>
+              </label>
             </div>
           </div>
 
@@ -179,12 +293,23 @@ export function ReviewPanel({
             </label>
 
             <label className="block text-xs font-medium text-slate-700">
+              Ação Recomendada (NBR 16747)
+              <input
+                type="text"
+                value={recommendedAction}
+                onChange={(e) => setRecommendedAction(e.target.value)}
+                placeholder="Ex.: Recuperação estrutural com injeção epóxi em 48h"
+                className="mt-1 w-full rounded-md border border-slate-200 px-2.5 py-1.5 text-xs"
+              />
+            </label>
+
+            <label className="block text-xs font-medium text-slate-700">
               Parecer técnico (incluído no BCF)
               <textarea
                 rows={2}
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
-                placeholder="Ex.: Fissura passiva em alvenaria de vedação, recomendar abertura em V e selante acrílico."
+                placeholder="Ex.: Fissura ativa 0.4mm em pilar de concreto armado."
                 className="mt-1 w-full rounded-md border border-slate-200 px-2.5 py-1.5 text-xs"
               />
             </label>

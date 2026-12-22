@@ -1,4 +1,4 @@
-"""Schemas Pydantic v2 da API REST v1."""
+"""Schemas Pydantic v2 da API REST v1 com suporte completo a ABNT NBR 16747 (Matriz GUT)."""
 
 from __future__ import annotations
 
@@ -8,6 +8,9 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from ml.data_engine.image_qc import ImageQualityReport
+
+CriticalityNBR16747 = Literal["critico", "regular", "minimo"]
+PathologyOrigin = Literal["endogena", "exogena", "natural", "funcional"]
 
 
 class InspectionCreate(BaseModel):
@@ -33,6 +36,15 @@ class FindingRead(BaseModel):
     confidence_calibrated: float
     decision_zone: Literal["confirmed", "needs_review", "rejected"]
     model_version: str
+    # ABNT NBR 16747
+    criticality_nbr16747: CriticalityNBR16747
+    pathology_origin: PathologyOrigin
+    gut_gravity: int = Field(ge=1, le=5)
+    gut_urgency: int = Field(ge=1, le=5)
+    gut_tendency: int = Field(ge=1, le=5)
+    gut_score: int = Field(ge=1, le=125)
+    recommended_action: str | None = None
+    # HITL
     review_status: Literal["pending", "approved", "reclassified", "false_positive"]
     corrected_class_code: str | None = None
     reviewer_name: str | None = None
@@ -78,6 +90,13 @@ class FindingReviewUpdate(BaseModel):
     reviewer_name: str = Field(min_length=2, max_length=120)
     reviewer_notes: str | None = None
     eligible_for_active_learning: bool = True
+    # Campos normativos ABNT NBR 16747 editáveis pelo engenheiro revisor
+    criticality_nbr16747: CriticalityNBR16747 | None = None
+    pathology_origin: PathologyOrigin | None = None
+    gut_gravity: int | None = Field(default=None, ge=1, le=5)
+    gut_urgency: int | None = Field(default=None, ge=1, le=5)
+    gut_tendency: int | None = Field(default=None, ge=1, le=5)
+    recommended_action: str | None = None
 
 
 class ActiveModelInfo(BaseModel):

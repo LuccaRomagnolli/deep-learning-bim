@@ -2,6 +2,8 @@ export type SeverityLevel = "low" | "medium" | "high" | "critical";
 export type QCStatus = "pass" | "warn" | "fail";
 export type DecisionZone = "confirmed" | "needs_review" | "rejected";
 export type ReviewStatus = "pending" | "approved" | "reclassified" | "false_positive";
+export type CriticalityNBR16747 = "critico" | "regular" | "minimo";
+export type PathologyOrigin = "endogena" | "exogena" | "natural" | "funcional";
 
 export interface PathologyClass {
   id: number;
@@ -52,6 +54,15 @@ export interface FindingRead {
   confidence_calibrated: number;
   decision_zone: DecisionZone;
   model_version: string;
+  // ABNT NBR 16747
+  criticality_nbr16747: CriticalityNBR16747;
+  pathology_origin: PathologyOrigin;
+  gut_gravity: number;
+  gut_urgency: number;
+  gut_tendency: number;
+  gut_score: number;
+  recommended_action: string | null;
+  // HITL
   review_status: ReviewStatus;
   corrected_class_code: string | null;
   reviewer_name: string | null;

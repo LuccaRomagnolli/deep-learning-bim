@@ -1,11 +1,14 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
+  Box,
   Building2,
   Camera,
   Download,
+  Image as ImageIcon,
+  ListOrdered,
   Plus,
   ShieldCheck,
   Upload,
@@ -25,8 +28,11 @@ import type {
   InspectionRead,
   PathologyClass,
 } from "@/lib/types";
+import { BimViewer3D } from "./BimViewer3D";
 import { MaskCanvas } from "./MaskCanvas";
 import { ReviewPanel } from "./ReviewPanel";
+
+type WorkspaceTab = "inspect2d" | "bim3d" | "gut";
 
 export function InspectionWorkspace() {
   const [modelInfo, setModelInfo] = useState<ActiveModelInfo | null>(null);
@@ -35,6 +41,7 @@ export function InspectionWorkspace() {
   const [activeInspectionId, setActiveInspectionId] = useState<string | null>(null);
   const [activeImageId, setActiveImageId] = useState<string | null>(null);
   const [selectedFinding, setSelectedFinding] = useState<FindingRead | null>(null);
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>("inspect2d");
 
   const [loading, setLoading] = useState<boolean>(true);
   const [apiError, setApiError] = useState<string | null>(null);
@@ -76,7 +83,7 @@ export function InspectionWorkspace() {
       setApiError(
         err instanceof Error
           ? err.message
-          : "Não foi possível conectar à API FastAPI em localhost:8000."
+          : "Não foi possível conectar à API FastAPI."
       );
     } finally {
       setLoading(false);
@@ -92,6 +99,19 @@ export function InspectionWorkspace() {
     activeInspection?.images.find((im) => im.id === activeImageId) ??
     activeInspection?.images[0] ??
     null;
+
+  // Lista global priorizada pela Matriz GUT (ABNT NBR 16747) para a obra ativa
+  const gutRankedFindings = useMemo(() => {
+    if (!activeInspection) return [];
+    const items: Array<{ image: InspectionImageRead; finding: FindingRead }> = [];
+    for (const img of activeInspection.images) {
+      for (const f of img.findings) {
+        if (f.review_status === "false_positive") continue;
+        items.push({ image: img, finding: f });
+      }
+    }
+    return items.sort((a, b) => b.finding.gut_score - a.finding.gut_score);
+  }, [activeInspection]);
 
   async function handleCreateInspection(e: React.FormEvent) {
     e.preventDefault();
@@ -142,6 +162,7 @@ export function InspectionWorkspace() {
       );
       setActiveImageId(analyzed.id);
       setSelectedFinding(analyzed.findings[0] ?? null);
+      setActiveTab("inspect2d");
     } catch (err) {
       setApiError(err instanceof Error ? err.message : "Erro ao analisar foto.");
     } finally {
@@ -176,7 +197,7 @@ export function InspectionWorkspace() {
                 deep-learning-bim · Inspeção Predial de Alta Confiabilidade
               </h1>
               <p className="text-[11px] text-slate-300">
-                Segmentação de Patologias, Acabamento e Degradação · Taxonomia NBR 16747 (16 classes)
+                Segmentação de Patologias, Matriz GUT ABNT NBR 16747 e Visualizador 3D BIM/IFC
               </p>
             </div>
           </div>
@@ -210,8 +231,8 @@ export function InspectionWorkspace() {
           <div className="mx-auto flex max-w-7xl items-center gap-2">
             <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
             <span>
-              <strong>Transparência de Confiabilidade:</strong> {modelInfo.notice} Metas Quality Gate
-              para promoção: mAP@50 Mask ≥ {(modelInfo.quality_gate_targets.min_map50_mask * 100).toFixed(0)}%,
+              <strong>Transparência de Confiabilidade:</strong> {modelInfo.notice} Metas Quality Gate:
+              mAP@50 Mask ≥ {(modelInfo.quality_gate_targets.min_map50_mask * 100).toFixed(0)}%,
               Recall Crítico ≥ {(modelInfo.quality_gate_targets.min_critical_recall * 100).toFixed(0)}%,
               FPR Saudável ≤ {(modelInfo.quality_gate_targets.max_healthy_fpr * 100).toFixed(0)}%,
               ECE ≤ {modelInfo.quality_gate_targets.max_ece}.
@@ -300,8 +321,8 @@ export function InspectionWorkspace() {
                 Integração BIM / BCF 2.1
               </h3>
               <p className="text-xs text-slate-600">
-                Exporte todos os achados confirmados ou em revisão desta obra com vínculo de GUID
-                IFC para Revit, Navisworks ou BIMcollab.
+                Exporte os achados priorizados pela Matriz GUT (NBR 16747) com vínculo de GUID IFC
+                para Revit, Navisworks ou BIMcollab.
               </p>
               <a
                 href={getBcfExportUrl(activeInspection.id)}
@@ -314,7 +335,7 @@ export function InspectionWorkspace() {
           )}
         </aside>
 
-        {/* Área Principal: Upload + Canvas + Revisão HITL */}
+        {/* Área Principal */}
         <section className="lg:col-span-9 space-y-4">
           {!activeInspection ? (
             <div className="rounded-xl border border-dashed border-slate-300 bg-white p-10 text-center">
@@ -336,9 +357,9 @@ export function InspectionWorkspace() {
             </div>
           ) : (
             <>
-              {/* Painel de Captura / Upload + Metadados BIM */}
-              <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-                <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+              {/* Painel de Captura / Upload + Metadados BIM + Navegação de Abas */}
+              <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h2 className="text-sm font-bold text-slate-900">{activeInspection.title}</h2>
                     <p className="text-xs text-slate-500">
@@ -346,19 +367,59 @@ export function InspectionWorkspace() {
                       <span className="font-mono">{activeInspection.site_id}</span>
                     </p>
                   </div>
+
+                  {/* Tabs: 2D / 3D BIM / Matriz GUT */}
+                  <div className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab("inspect2d")}
+                      className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 font-semibold transition ${
+                        activeTab === "inspect2d"
+                          ? "bg-white text-slate-900 shadow-sm"
+                          : "text-slate-600 hover:text-slate-900"
+                      }`}
+                    >
+                      <ImageIcon className="h-3.5 w-3.5" />
+                      Inspeção 2D
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab("bim3d")}
+                      className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 font-semibold transition ${
+                        activeTab === "bim3d"
+                          ? "bg-white text-blue-700 shadow-sm"
+                          : "text-slate-600 hover:text-slate-900"
+                      }`}
+                    >
+                      <Box className="h-3.5 w-3.5" />
+                      Visualizador 3D BIM/IFC
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab("gut")}
+                      className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 font-semibold transition ${
+                        activeTab === "gut"
+                          ? "bg-white text-red-700 shadow-sm"
+                          : "text-slate-600 hover:text-slate-900"
+                      }`}
+                    >
+                      <ListOrdered className="h-3.5 w-3.5" />
+                      Matriz GUT ({gutRankedFindings.length})
+                    </button>
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-4">
                   <input
                     type="text"
-                    placeholder="IFC Element GUID (opcional)"
+                    placeholder="IFC Element GUID (clique no 3D)"
                     value={ifcGuid}
                     onChange={(e) => setIfcGuid(e.target.value)}
                     className="rounded-md border border-slate-200 px-2.5 py-2 text-xs font-mono"
                   />
                   <input
                     type="text"
-                    placeholder="Pavimento (ex.: 3º Andar)"
+                    placeholder="Pavimento (ex.: Subsolo 1)"
                     value={storey}
                     onChange={(e) => setStorey(e.target.value)}
                     className="rounded-md border border-slate-200 px-2.5 py-2 text-xs"
@@ -395,8 +456,8 @@ export function InspectionWorkspace() {
                 </div>
 
                 {/* Mini galeria de fotos da vistoria */}
-                {activeInspection.images.length > 0 && (
-                  <div className="mt-3 flex items-center gap-2 overflow-x-auto pb-1">
+                {activeInspection.images.length > 0 && activeTab === "inspect2d" && (
+                  <div className="flex items-center gap-2 overflow-x-auto pb-1">
                     {activeInspection.images.map((img) => {
                       const active = img.id === activeImage?.id;
                       return (
@@ -424,8 +485,102 @@ export function InspectionWorkspace() {
                 )}
               </div>
 
-              {/* Canvas + Painel de Revisão */}
-              {activeImage ? (
+              {/* Conteúdo da Aba Ativa */}
+              {activeTab === "bim3d" ? (
+                <BimViewer3D
+                  images={activeInspection.images}
+                  selectedGuid={ifcGuid}
+                  onSelectElement={(el) => {
+                    setIfcGuid(el.guid);
+                    setStorey(el.storey);
+                    setSpaceName(el.name);
+                  }}
+                />
+              ) : activeTab === "gut" ? (
+                <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm space-y-3">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <h3 className="text-sm font-bold text-slate-900">
+                        Priorização de Manutenção — Matriz GUT (ABNT NBR 16747)
+                      </h3>
+                      <p className="text-xs text-slate-500">
+                        Ordenação automática por maior pontuação G × U × T. Clique em uma linha para auditar na foto.
+                      </p>
+                    </div>
+                  </div>
+
+                  {gutRankedFindings.length === 0 ? (
+                    <p className="rounded-lg border border-dashed border-slate-200 p-8 text-center text-xs text-slate-500">
+                      Nenhum achado ativo nesta vistoria ainda.
+                    </p>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs">
+                        <thead className="border-b border-slate-200 text-[11px] uppercase text-slate-500">
+                          <tr>
+                            <th className="py-2 pr-3">GUT</th>
+                            <th className="py-2 pr-3">Criticidade</th>
+                            <th className="py-2 pr-3">Patologia</th>
+                            <th className="py-2 pr-3">Origem</th>
+                            <th className="py-2 pr-3">Elemento IFC / Local</th>
+                            <th className="py-2">Ação Recomendada</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {gutRankedFindings.map(({ image, finding }) => (
+                            <tr
+                              key={finding.id}
+                              onClick={() => {
+                                setActiveImageId(image.id);
+                                setSelectedFinding(finding);
+                                setActiveTab("inspect2d");
+                              }}
+                              className="cursor-pointer hover:bg-blue-50/50"
+                            >
+                              <td className="py-2.5 pr-3">
+                                <span
+                                  className={`inline-block rounded px-2 py-0.5 font-mono font-bold text-white ${
+                                    finding.gut_score >= 60
+                                      ? "bg-red-600"
+                                      : finding.gut_score >= 20
+                                        ? "bg-amber-500"
+                                        : "bg-emerald-600"
+                                  }`}
+                                >
+                                  {finding.gut_score}
+                                </span>
+                                <span className="ml-1.5 text-[10px] text-slate-400 font-mono">
+                                  ({finding.gut_gravity}×{finding.gut_urgency}×{finding.gut_tendency})
+                                </span>
+                              </td>
+                              <td className="py-2.5 pr-3 uppercase font-semibold text-[11px]">
+                                {finding.criticality_nbr16747}
+                              </td>
+                              <td className="py-2.5 pr-3 font-semibold text-slate-900">
+                                {finding.label_pt}
+                              </td>
+                              <td className="py-2.5 pr-3 capitalize text-slate-600">
+                                {finding.pathology_origin}
+                              </td>
+                              <td className="py-2.5 pr-3 text-slate-600">
+                                <div>{image.space_name || image.filename}</div>
+                                {image.ifc_element_guid && (
+                                  <div className="font-mono text-[10px] text-blue-700">
+                                    {image.ifc_element_guid}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="py-2.5 text-slate-600 max-w-xs truncate">
+                                {finding.recommended_action || "—"}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              ) : activeImage ? (
                 <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
                   <div className="xl:col-span-8">
                     <MaskCanvas
@@ -448,7 +603,7 @@ export function InspectionWorkspace() {
               ) : (
                 <div className="rounded-xl border border-dashed border-slate-300 bg-white p-10 text-center text-xs text-slate-500">
                   <Upload className="mx-auto mb-2 h-6 w-6 text-slate-400" />
-                  Envie uma foto da vistoria acima para executar o Pre-flight QC e a segmentação de patologias.
+                  Envie uma foto da vistoria acima ou clique em <strong>Visualizador 3D BIM/IFC</strong> para selecionar um elemento estrutural antes de fotografar.
                 </div>
               )}
             </>

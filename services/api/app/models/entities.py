@@ -1,4 +1,4 @@
-"""Entidades relacionais: Inspeções, Imagens com vínculo BIM/IFC, Achados e Revisões HITL."""
+"""Entidades relacionais: Inspeções, Imagens com vínculo BIM/IFC, Achados NBR 16747 e Revisões HITL."""
 
 from __future__ import annotations
 
@@ -89,6 +89,14 @@ class PathologyFinding(Base):
     confidence_calibrated: Mapped[float] = mapped_column(Float, nullable=False)
     decision_zone: Mapped[str] = mapped_column(String(24), nullable=False, index=True)
     model_version: Mapped[str] = mapped_column(String(120), nullable=False)
+    # Campos Técnicos ABNT NBR 16747 (Inspeção Predial & Matriz GUT)
+    criticality_nbr16747: Mapped[str] = mapped_column(String(24), nullable=False, default="regular")
+    pathology_origin: Mapped[str] = mapped_column(String(24), nullable=False, default="endogena")
+    gut_gravity: Mapped[int] = mapped_column(Integer, nullable=False, default=3)
+    gut_urgency: Mapped[int] = mapped_column(Integer, nullable=False, default=3)
+    gut_tendency: Mapped[int] = mapped_column(Integer, nullable=False, default=2)
+    gut_score: Mapped[int] = mapped_column(Integer, nullable=False, default=18)
+    recommended_action: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Human-in-the-Loop (HITL)
     review_status: Mapped[str] = mapped_column(String(32), nullable=False, default="pending")
     corrected_class_code: Mapped[str | None] = mapped_column(String(80), nullable=True)

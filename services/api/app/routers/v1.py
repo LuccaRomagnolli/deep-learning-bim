@@ -1,4 +1,4 @@
-"""Routers FastAPI v1: health, taxonomia, modelo ativo, inspeções, achados e exportação BCF."""
+"""Routers FastAPI v1: health, taxonomia, modelo ativo, inspeções, achados NBR 16747 e BCF."""
 
 from __future__ import annotations
 
@@ -32,8 +32,54 @@ from services.api.app.services.inference import get_inference_engine
 router = APIRouter(prefix="/api/v1")
 
 
+def _nbr16747_defaults_for_severity(
+    severity: str,
+    group_name: str,
+) -> tuple[str, str, int, int, int, str]:
+    """Deriva defaults técnicos ABNT NBR 16747 (Criticidade, Origem, G, U, T, Ação Recomendada)."""
+    origin = "endogena" if group_name in {"structural_concrete", "constructive_defect", "finishing"} else "exogena"
+    if severity == "critical":
+        return (
+            "critico",
+            origin,
+            5,
+            5,
+            4,
+            (
+                "Intervenção imediata: avaliar segurança estrutural, escoramento se "
+                "necessário e recuperação especializada."
+            ),
+        )
+    if severity == "high":
+        return (
+            "critico",
+            origin,
+            4,
+            4,
+            3,
+            "Intervenção prioritária (curto prazo): diagnosticar causa raiz e executar reparo técnico.",
+        )
+    if severity == "medium":
+        return (
+            "regular",
+            origin,
+            3,
+            3,
+            2,
+            "Manutenção corretiva programada (médio prazo) para evitar perda progressiva de desempenho.",
+        )
+    return (
+        "minimo",
+        "natural",
+        2,
+        2,
+        1,
+        "Manutenção preventiva/estética no próximo ciclo de conservação predial.",
+    )
+
+
 def _serialize_finding(f: PathologyFinding, tax: TaxonomyConfig) -> FindingRead:
-    cls_cfg = tax.by_code.get(f.class_code)
+    cls_cfg = tax.by_code.get(f.corrected_class_code or f.class_code) or tax.by_code.get(f.class_code)
     return FindingRead(
         id=f.id,
         image_id=f.image_id,
@@ -49,6 +95,13 @@ def _serialize_finding(f: PathologyFinding, tax: TaxonomyConfig) -> FindingRead:
         confidence_calibrated=f.confidence_calibrated,
         decision_zone=f.decision_zone,  # type: ignore[arg-type]
         model_version=f.model_version,
+        criticality_nbr16747=f.criticality_nbr16747,  # type: ignore[arg-type]
+        pathology_origin=f.pathology_origin,  # type: ignore[arg-type]
+        gut_gravity=f.gut_gravity,
+        gut_urgency=f.gut_urgency,
+        gut_tendency=f.gut_tendency,
+        gut_score=f.gut_score,
+        recommended_action=f.recommended_action,
         review_status=f.review_status,  # type: ignore[arg-type]
         corrected_class_code=f.corrected_class_code,
         reviewer_name=f.reviewer_name,
@@ -238,6 +291,9 @@ async def analyze_inspection_image(
         space_name=space_name or None,
     )
     for f in output.findings:
+        crit, origin, g, u, t, action = _nbr16747_defaults_for_severity(
+            f["severity"], f["group_name"]
+        )
         img_entity.findings.append(
             PathologyFinding(
                 class_code=f["class_code"],
@@ -251,6 +307,13 @@ async def analyze_inspection_image(
                 confidence_calibrated=f["confidence_calibrated"],
                 decision_zone=f["decision_zone"],
                 model_version=f["model_version"],
+                criticality_nbr16747=crit,
+                pathology_origin=origin,
+                gut_gravity=g,
+                gut_urgency=u,
+                gut_tendency=t,
+                gut_score=g * u * t,
+                recommended_action=action,
             )
         )
 
@@ -284,6 +347,21 @@ async def review_finding(
         finding.severity = new_cls.default_severity
     else:
         finding.corrected_class_code = None
+
+    # Atualiza campos ABNT NBR 16747 (Matriz GUT, Criticidade, Origem, Ação Recomendada)
+    if payload.criticality_nbr16747 is not None:
+        finding.criticality_nbr16747 = payload.criticality_nbr16747
+    if payload.pathology_origin is not None:
+        finding.pathology_origin = payload.pathology_origin
+    if payload.gut_gravity is not None:
+        finding.gut_gravity = payload.gut_gravity
+    if payload.gut_urgency is not None:
+        finding.gut_urgency = payload.gut_urgency
+    if payload.gut_tendency is not None:
+        finding.gut_tendency = payload.gut_tendency
+    finding.gut_score = finding.gut_gravity * finding.gut_urgency * finding.gut_tendency
+    if payload.recommended_action is not None:
+        finding.recommended_action = payload.recommended_action
 
     finding.review_status = payload.review_status
     finding.reviewer_name = payload.reviewer_name

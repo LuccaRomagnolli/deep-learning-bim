@@ -87,8 +87,9 @@ async def test_api_end_to_end_inspection_review_and_bcf(tmp_path: Path) -> None:
         # Em modo diagnostic preview, achados devem exigir revisão humana obrigatória
         assert all(f["decision_zone"] == "needs_review" for f in analyzed["findings"])
 
-        # 4. Revisão Humana (HITL): reclassificar primeiro achado
+        # 4. Revisão Humana (HITL) + Matriz GUT ABNT NBR 16747
         finding_id = analyzed["findings"][0]["id"]
+        assert analyzed["findings"][0]["gut_score"] >= 1
         r_rev = await client.patch(
             f"/api/v1/findings/{finding_id}/review",
             json={
@@ -97,15 +98,23 @@ async def test_api_end_to_end_inspection_review_and_bcf(tmp_path: Path) -> None:
                 "reviewer_name": "Eng. Lucca",
                 "reviewer_notes": "Trinca ativa 0.4mm em pilar de concreto armado.",
                 "eligible_for_active_learning": True,
+                "criticality_nbr16747": "critico",
+                "pathology_origin": "endogena",
+                "gut_gravity": 5,
+                "gut_urgency": 5,
+                "gut_tendency": 4,
+                "recommended_action": "Escoramento preventivo e injeção de resina epóxi em 48h.",
             },
         )
         assert r_rev.status_code == 200
         rev_data = r_rev.json()
         assert rev_data["review_status"] == "reclassified"
         assert rev_data["corrected_class_code"] == "crack_structural"
+        assert rev_data["criticality_nbr16747"] == "critico"
+        assert rev_data["gut_score"] == 100
         assert rev_data["eligible_for_active_learning"] is True
 
-        # 5. Exportar pacote BCF 2.1 (.bcfzip) e validar conteúdo XML + IFC GUID
+        # 5. Exportar pacote BCF 2.1 (.bcfzip) e validar conteúdo XML + IFC GUID + GUT NBR 16747
         r_bcf = await client.get(f"/api/v1/inspections/{insp_id}/export/bcf")
         assert r_bcf.status_code == 200
         assert r_bcf.headers["content-type"] == "application/zip"
@@ -117,9 +126,15 @@ async def test_api_end_to_end_inspection_review_and_bcf(tmp_path: Path) -> None:
             assert f"{finding_id}/markup.bcf" in names
             assert f"{finding_id}/viewpoint.bcfv" in names
 
+            markup_xml = zf.read(f"{finding_id}/markup.bcf").decode("utf-8")
+            assert "GUT 100" in markup_xml
+            assert "ABNT NBR 16747" in markup_xml
+
             vp_xml = zf.read(f"{finding_id}/viewpoint.bcfv").decode("utf-8")
             assert ifc_guid in vp_xml
 
             summary = json.loads(zf.read("inspection_summary.json").decode("utf-8"))
+            assert summary["standard"] == "ABNT NBR 16747"
             assert summary["site_id"] == "OBRA-SP-001"
             assert summary["topics_count"] >= 1
+            assert summary["topics"][0]["gut"]["score"] == 100
