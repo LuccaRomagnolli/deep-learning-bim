@@ -17,8 +17,12 @@ import {
   LogIn,
   LogOut,
   Plus,
+  RefreshCw,
   ShieldCheck,
+  TrendingUp,
   Upload,
+  Wifi,
+  WifiOff,
 } from "lucide-react";
 import { downloadInspectionBcfZip } from "@/lib/bcfZipClient";
 import { auth, signInWithGooglePopup, signOutUser } from "@/lib/firebase";
@@ -29,8 +33,18 @@ import {
   subscribeUserInspections,
   updateFindingReviewDoc,
 } from "@/lib/firestoreRepo";
+import {
+  enqueueOfflinePhoto,
+  listOfflinePhotos,
+  removeOfflinePhoto,
+  saveOriginal4kPhoto,
+  type OfflinePendingUpload,
+} from "@/lib/offlineStorage";
 import type { LoadedOnnxSessionInfo } from "@/lib/onnxBrowserEngine";
-import { openNbr16747PrintableReport } from "@/lib/reportGenerator";
+import {
+  buildIfcTemporalEvolution,
+  openNbr16747PrintableReport,
+} from "@/lib/reportGenerator";
 import { OFFICIAL_TAXONOMY } from "@/lib/taxonomy";
 import type { FindingRead, InspectionImageRead, InspectionRead } from "@/lib/types";
 import { analyzePhotoInBrowser } from "@/lib/visionClient";
@@ -264,9 +278,37 @@ export function InspectionWorkspace() {
   const [remoteEndpointUrl, setRemoteEndpointUrl] = useState<string>("");
   const [drawMode, setDrawMode] = useState<boolean>(false);
 
-  // Constrói o showcase apenas no cliente (usa canvas 2D)
+  // PWA Offline-First & Fila Local IndexedDB
+  const [isOnline, setIsOnline] = useState<boolean>(true);
+  const [pendingOffline, setPendingOffline] = useState<OfflinePendingUpload[]>([]);
+  const [syncingOffline, setSyncingOffline] = useState<boolean>(false);
+
+  // Modal Laudo Técnico ABNT NBR 16747 (CREA/CAU + ART/RRT + Fotos com Máscaras)
+  const [showReportModal, setShowReportModal] = useState<boolean>(false);
+  const [reportCrea, setReportCrea] = useState<string>("");
+  const [reportArt, setReportArt] = useState<string>("");
+  const [reportClient, setReportClient] = useState<string>("");
+  const [reportSummary, setReportSummary] = useState<string>("");
+
+  // Constrói o showcase apenas no cliente (usa canvas 2D) + registra Service Worker PWA
   useEffect(() => {
     setShowcase(buildReadOnlyShowcase());
+    setIsOnline(typeof navigator !== "undefined" ? navigator.onLine : true);
+    void listOfflinePhotos().then(setPendingOffline);
+
+    if (typeof window !== "undefined") {
+      if ("serviceWorker" in navigator) {
+        navigator.serviceWorker.register("/sw.js").catch(() => {});
+      }
+      const onOnline = () => setIsOnline(true);
+      const onOffline = () => setIsOnline(false);
+      window.addEventListener("online", onOnline);
+      window.addEventListener("offline", onOffline);
+      return () => {
+        window.removeEventListener("online", onOnline);
+        window.removeEventListener("offline", onOffline);
+      };
+    }
   }, []);
 
   // Gate de autenticação: somente anexa listeners quando user está autenticado
@@ -332,6 +374,65 @@ export function InspectionWorkspace() {
     return items.sort((a, b) => b.finding.gut_score - a.finding.gut_score);
   }, [activeInspection]);
 
+  const ifcTimeline = useMemo(
+    () => buildIfcTemporalEvolution(displayedInspections),
+    [displayedInspections]
+  );
+
+  async function syncPendingOfflineUploads() {
+    if (!isOnline || syncingOffline) return;
+    const queued = await listOfflinePhotos();
+    if (queued.length === 0) {
+      setPendingOffline([]);
+      return;
+    }
+    const u = auth.currentUser;
+    if (!u) return;
+
+    setSyncingOffline(true);
+    let synced = 0;
+    try {
+      for (const item of queued) {
+        let targetInspId = item.inspectionId;
+        if (!targetInspId) {
+          targetInspId = await createInspectionDoc(u.uid, {
+            title: `Vistoria Offline Sincronizada (${item.siteId})`,
+            site_id: item.siteId || `OBRA-${new Date().getFullYear()}-OFFLINE`,
+            inspector_name: u.displayName || u.email || "Eng. Inspetor",
+          });
+        }
+        await saveAnalyzedPhotoDocs(
+          u.uid,
+          targetInspId,
+          item.filename,
+          item.analysis,
+          item.bimMeta
+        );
+        await removeOfflinePhoto(item.id);
+        synced++;
+      }
+      setPendingOffline(await listOfflinePhotos());
+      if (synced > 0) {
+        setInfoToast(`${synced} foto(s) capturada(s) offline sincronizada(s) com o Firestore!`);
+        setTimeout(() => setInfoToast(null), 4500);
+      }
+    } catch (err) {
+      setErrorBanner(
+        err instanceof Error ? err.message : "Erro ao sincronizar fila offline."
+      );
+    } finally {
+      setSyncingOffline(false);
+    }
+  }
+
+  // Sincronização automática assim que a conexão e o login estiverem ativos
+  useEffect(() => {
+    if (isOnline && user && pendingOffline.length > 0 && !syncingOffline) {
+      void syncPendingOfflineUploads();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOnline, user, pendingOffline.length]);
+
   async function ensureSignedIn(): Promise<User | null> {
     if (auth.currentUser) return auth.currentUser;
     const res = await signInWithGooglePopup();
@@ -390,18 +491,69 @@ export function InspectionWorkspace() {
 
   async function handlePhotoUpload(file: File) {
     setErrorBanner(null);
-    const u = await ensureSignedIn();
-    if (!u) return;
-
     setUploading(true);
     try {
+      const analysis = await analyzePhotoInBrowser(file, {
+        remoteEndpointUrl: isOnline && remoteEndpointUrl ? remoteEndpointUrl : undefined,
+      });
+
+      const currentSiteId =
+        activeInspection && activeInspection.id !== "showcase-demo"
+          ? activeInspection.site_id
+          : `OBRA-${new Date().getFullYear()}-01`;
+      const currentTitle =
+        activeInspection && activeInspection.id !== "showcase-demo"
+          ? activeInspection.title
+          : "Vistoria Predial — Nova Obra";
+
+      // Modo Offline-First: sem sinal em obra/subsolo -> analisa localmente e enfileira em IndexedDB
+      if (!isOnline) {
+        const offlineId = `offline-${Date.now()}`;
+        await enqueueOfflinePhoto({
+          id: offlineId,
+          inspectionId:
+            activeInspection && activeInspection.id !== "showcase-demo"
+              ? activeInspection.id
+              : null,
+          siteId: currentSiteId,
+          filename: file.name,
+          analysis,
+          bimMeta: { ifcElementGuid: ifcGuid, storey, spaceName },
+          capturedAt: new Date().toISOString(),
+        });
+        await saveOriginal4kPhoto({
+          imageId: offlineId,
+          siteId: currentSiteId,
+          inspectionTitle: currentTitle,
+          filename: file.name,
+          width: analysis.width,
+          height: analysis.height,
+          sizeBytes: file.size,
+          mimeType: file.type || "image/jpeg",
+          ifcElementGuid: ifcGuid,
+          storey,
+          spaceName,
+          capturedAt: new Date().toISOString(),
+          blob: file,
+        });
+        setPendingOffline(await listOfflinePhotos());
+        setInfoToast(
+          `Sem internet: foto "${file.name}" + original 4K salvos na fila offline! Sincronização automática ao voltar o sinal.`
+        );
+        setTimeout(() => setInfoToast(null), 5000);
+        return;
+      }
+
+      const u = await ensureSignedIn();
+      if (!u) return;
+
       let targetInspectionId =
         activeInspection && activeInspection.id !== "showcase-demo" ? activeInspection.id : null;
 
       if (!targetInspectionId) {
         targetInspectionId = await createInspectionDoc(u.uid, {
-          title: "Vistoria Predial — Nova Obra",
-          site_id: `OBRA-${new Date().getFullYear()}-01`,
+          title: currentTitle,
+          site_id: currentSiteId,
           ifc_project_id: "2O2Fr$t4X7Zf8NOew3FNr2",
           ifc_model_name: "TorreA_Estrutural.ifc",
           inspector_name: u.displayName || u.email || "Eng. Inspetor",
@@ -409,9 +561,6 @@ export function InspectionWorkspace() {
         setActiveInspectionId(targetInspectionId);
       }
 
-      const analysis = await analyzePhotoInBrowser(file, {
-        remoteEndpointUrl: remoteEndpointUrl || undefined,
-      });
       const { imageId, firstFindingId } = await saveAnalyzedPhotoDocs(
         u.uid,
         targetInspectionId,
@@ -423,13 +572,31 @@ export function InspectionWorkspace() {
           spaceName,
         }
       );
+
+      // Preserva o arquivo original em resolução total (4K/drone) no Cofre Local para exportação ao Google Drive (5 TB)
+      await saveOriginal4kPhoto({
+        imageId,
+        siteId: currentSiteId,
+        inspectionTitle: currentTitle,
+        filename: file.name,
+        width: analysis.width,
+        height: analysis.height,
+        sizeBytes: file.size,
+        mimeType: file.type || "image/jpeg",
+        ifcElementGuid: ifcGuid,
+        storey,
+        spaceName,
+        capturedAt: new Date().toISOString(),
+        blob: file,
+      });
+
       setActiveImageId(imageId);
       setSelectedFindingId(firstFindingId);
       setActiveTab("inspect2d");
       setInfoToast(
-        `Foto analisada via ${analysis.modelMode} (QC: ${analysis.qcReport.status.toUpperCase()}) e salva na vistoria.`
+        `Foto analisada via ${analysis.modelMode} (QC: ${analysis.qcReport.status.toUpperCase()}) e original 4K arquivado para o Drive!`
       );
-      setTimeout(() => setInfoToast(null), 4000);
+      setTimeout(() => setInfoToast(null), 4500);
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : "Erro ao analisar e salvar foto.");
     } finally {
@@ -505,6 +672,18 @@ export function InspectionWorkspace() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold ${
+                isOnline
+                  ? "border-emerald-700/60 bg-emerald-950/60 text-emerald-300"
+                  : "border-amber-600 bg-amber-950/80 text-amber-200"
+              }`}
+              title="PWA Offline-First ativo (Firestore + IndexedDB)"
+            >
+              {isOnline ? <Wifi className="h-3.5 w-3.5" /> : <WifiOff className="h-3.5 w-3.5" />}
+              {isOnline ? "PWA Online" : "Modo Offline"}
+            </span>
+
             <button
               type="button"
               onClick={() => setActiveTab("model")}
@@ -591,6 +770,33 @@ export function InspectionWorkspace() {
             >
               Conectar Modelo ONNX →
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* Banner Fila Offline (Obra / Subsolo sem sinal) */}
+      {(!isOnline || pendingOffline.length > 0) && (
+        <div className="border-b border-indigo-200 bg-indigo-50 px-4 py-2 text-xs text-indigo-950">
+          <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <WifiOff className="h-4 w-4 shrink-0 text-indigo-600" />
+              <span>
+                {!isOnline
+                  ? "Você está offline: continue fotografando e analisando localmente — tudo fica salvo em IndexedDB."
+                  : `${pendingOffline.length} foto(s) capturada(s) offline aguardando envio ao Firestore.`}
+              </span>
+            </div>
+            {isOnline && pendingOffline.length > 0 && (
+              <button
+                type="button"
+                disabled={syncingOffline}
+                onClick={() => void syncPendingOfflineUploads()}
+                className="inline-flex items-center gap-1.5 rounded bg-indigo-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3 w-3 ${syncingOffline ? "animate-spin" : ""}`} />
+                {syncingOffline ? "Sincronizando..." : "Sincronizar Agora"}
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -692,15 +898,15 @@ export function InspectionWorkspace() {
             </div>
           </div>
 
-          {/* Card de Exportação BCF */}
+          {/* Card de Exportação BCF e Laudo Técnico NBR 16747 */}
           {activeInspection && (
             <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm space-y-2">
               <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                Integração BIM / BCF 2.1
+                Integração BIM / Laudo NBR 16747
               </h3>
               <p className="text-xs text-slate-600">
-                Exporte os achados priorizados pela Matriz GUT (NBR 16747) com vínculo de GUID IFC
-                para Revit, Navisworks ou BIMcollab.
+                Exporte os achados priorizados pela Matriz GUT com GUID IFC para Revit/Navisworks ou
+                emita o Laudo Técnico completo com fotos e máscaras.
               </p>
               <button
                 type="button"
@@ -712,11 +918,11 @@ export function InspectionWorkspace() {
               </button>
               <button
                 type="button"
-                onClick={() => openNbr16747PrintableReport(activeInspection)}
-                className="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+                onClick={() => setShowReportModal(true)}
+                className="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-900 hover:bg-blue-100"
               >
                 <FileText className="h-4 w-4 text-blue-600" />
-                Laudo NBR 16747 (PDF)
+                Laudo NBR 16747 Completo (PDF)
               </button>
             </div>
           )}
@@ -987,6 +1193,61 @@ export function InspectionWorkspace() {
                       </table>
                     </div>
                   )}
+
+                  {/* Evolução Temporal por Elemento BIM/IFC */}
+                  {ifcTimeline.length > 0 && (
+                    <div className="mt-5 border-t border-slate-200 pt-4 space-y-2.5">
+                      <div className="flex items-center justify-between">
+                        <h4 className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-700">
+                          <TrendingUp className="h-4 w-4 text-blue-600" />
+                          Evolução Temporal por Elemento BIM/IFC ({ifcTimeline.length})
+                        </h4>
+                        <span className="text-[11px] text-slate-500">
+                          Histórico cruzado entre todas as vistorias
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        {ifcTimeline.map((entry) => {
+                          const latest = entry.records[entry.records.length - 1];
+                          const badge =
+                            entry.trend === "worsening"
+                              ? { label: "Agravamento", cls: "bg-red-100 text-red-800 border-red-200" }
+                              : entry.trend === "improving"
+                                ? { label: "Melhora", cls: "bg-emerald-100 text-emerald-800 border-emerald-200" }
+                                : entry.trend === "stable"
+                                  ? { label: "Estável", cls: "bg-slate-100 text-slate-700 border-slate-200" }
+                                  : { label: "Registro Inicial", cls: "bg-blue-50 text-blue-800 border-blue-200" };
+                          return (
+                            <div
+                              key={entry.ifcGuid}
+                              className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 text-xs space-y-1"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-semibold text-slate-900 truncate">
+                                  {entry.spaceLabel}
+                                </span>
+                                <span
+                                  className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${badge.cls}`}
+                                >
+                                  {badge.label}
+                                </span>
+                              </div>
+                              <div className="font-mono text-[10px] text-blue-700 truncate">
+                                GUID: {entry.ifcGuid}
+                              </div>
+                              <div className="flex items-center justify-between text-[11px] text-slate-600 pt-1">
+                                <span>{entry.records.length} registro(s)</span>
+                                <span>
+                                  Último GUT: <strong>{latest.maxGut}</strong> · Área:{" "}
+                                  <strong>{latest.totalAreaPct}%</strong>
+                                </span>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
                 </div>
               ) : activeImage ? (
                 <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
@@ -1103,6 +1364,102 @@ export function InspectionWorkspace() {
                 className="rounded-md bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700"
               >
                 Criar Vistoria
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Modal Emissão de Laudo NBR 16747 Completo (PDF) */}
+      {showReportModal && activeInspection && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              openNbr16747PrintableReport(activeInspection, displayedInspections, {
+                creaCau: reportCrea.trim() || undefined,
+                artRrt: reportArt.trim() || undefined,
+                clientName: reportClient.trim() || undefined,
+                technicalSummary: reportSummary.trim() || undefined,
+              });
+              setShowReportModal(false);
+              setInfoToast(
+                "Laudo NBR 16747 completo aberto para impressão/PDF com máscaras e evolução IFC."
+              );
+              setTimeout(() => setInfoToast(null), 4000);
+            }}
+            className="w-full max-w-lg rounded-xl bg-white p-5 shadow-xl space-y-3"
+          >
+            <div>
+              <h2 className="text-sm font-bold text-slate-900">
+                Emitir Laudo Técnico ABNT NBR 16747 (PDF)
+              </h2>
+              <p className="text-[11px] text-slate-500">
+                Inclui Matriz GUT priorizada, registro fotográfico com máscaras de segmentação,
+                evolução temporal por GUID IFC e bloco de assinatura técnica.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <label className="block text-xs font-medium text-slate-700">
+                Registro CREA / CAU
+                <input
+                  maxLength={60}
+                  value={reportCrea}
+                  onChange={(e) => setReportCrea(e.target.value)}
+                  placeholder="Ex.: CREA-SP 5069123456"
+                  className="mt-1 w-full rounded-md border border-slate-200 px-3 py-2 text-xs font-mono"
+                />
+              </label>
+              <label className="block text-xs font-medium text-slate-700">
+                Número da ART / RRT
+                <input
+                  maxLength={60}
+                  value={reportArt}
+                  onChange={(e) => setReportArt(e.target.value)}
+                  placeholder="Ex.: ART 28027230261234567"
+                  className="mt-1 w-full rounded-md border border-slate-200 px-3 py-2 text-xs font-mono"
+                />
+              </label>
+            </div>
+
+            <label className="block text-xs font-medium text-slate-700">
+              Contratante / Condomínio / Construtora
+              <input
+                maxLength={160}
+                value={reportClient}
+                onChange={(e) => setReportClient(e.target.value)}
+                placeholder="Ex.: Condomínio Edifício Horizonte"
+                className="mt-1 w-full rounded-md border border-slate-200 px-3 py-2 text-xs"
+              />
+            </label>
+
+            <label className="block text-xs font-medium text-slate-700">
+              Parecer Técnico Conclusivo (opcional)
+              <textarea
+                rows={3}
+                maxLength={2000}
+                value={reportSummary}
+                onChange={(e) => setReportSummary(e.target.value)}
+                placeholder="Resumo executivo das condições gerais, urgências estruturais e recomendações de manutenção conforme NBR 16747 / NBR 15575..."
+                className="mt-1 w-full rounded-md border border-slate-200 px-3 py-2 text-xs"
+              />
+            </label>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowReportModal(false)}
+                className="rounded-md border border-slate-200 px-3 py-2 text-xs font-medium text-slate-600 hover:bg-slate-50"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700"
+              >
+                <FileText className="h-3.5 w-3.5" />
+                Gerar Laudo Completo
               </button>
             </div>
           </form>

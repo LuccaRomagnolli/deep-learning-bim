@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   Eye,
   EyeOff,
+  Grid3X3,
   Layers,
   PenTool,
   ShieldAlert,
@@ -62,6 +63,7 @@ export function MaskCanvas({
 }: MaskCanvasProps) {
   const [maskOpacity, setMaskOpacity] = useState<number>(0.36);
   const [showMasks, setShowMasks] = useState<boolean>(true);
+  const [showSahiGrid, setShowSahiGrid] = useState<boolean>(false);
   const [zoneFilter, setZoneFilter] = useState<"all" | DecisionZone>("all");
 
   // Estado do modo de desenho manual de polígono (Coleta Proprietária BR)
@@ -79,6 +81,9 @@ export function MaskCanvas({
 
   const qcMeta = QC_BADGE[image.qc_status];
   const QcIcon = qcMeta.icon;
+  const isHiRes = Math.max(image.width, image.height) > 1280;
+  const sahiCols = Math.max(2, Math.ceil(image.width / (672 * 0.8)));
+  const sahiRows = Math.max(2, Math.ceil(image.height / (672 * 0.8)));
 
   const finishingClasses = OFFICIAL_TAXONOMY.filter((c) =>
     BRAZILIAN_FINISHING_CODES.has(c.code)
@@ -127,6 +132,11 @@ export function MaskCanvas({
           <span className="rounded-md bg-slate-100 px-2 py-1 text-xs font-mono text-slate-600">
             {image.width}×{image.height}px
           </span>
+          {isHiRes && (
+            <span className="rounded-md border border-indigo-200 bg-indigo-50 px-2 py-1 text-[11px] font-semibold text-indigo-800">
+              Alta Res / SAHI ({sahiCols}×{sahiRows} tiles)
+            </span>
+          )}
           <span className="rounded-md bg-slate-100 px-2 py-1 text-xs font-mono text-slate-600">
             Nitidez: {image.qc_report.laplacian_variance}
           </span>
@@ -165,6 +175,18 @@ export function MaskCanvas({
           >
             {showMasks ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
             {showMasks ? "Ocultar" : "Mostrar"}
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowSahiGrid((v) => !v)}
+            className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition ${
+              showSahiGrid
+                ? "border-indigo-500 bg-indigo-50 text-indigo-800"
+                : "border-slate-200 text-slate-700 hover:bg-slate-50"
+            }`}
+          >
+            <Grid3X3 className="h-3.5 w-3.5" />
+            SAHI
           </button>
           {onCreateManualFinding && (
             <button
@@ -301,7 +323,7 @@ export function MaskCanvas({
           className="block w-full h-auto max-h-[560px] object-contain mx-auto select-none"
         />
 
-        {(showMasks || drawMode) && (
+        {(showMasks || drawMode || showSahiGrid) && (
           <svg
             viewBox="0 0 1000 1000"
             preserveAspectRatio="none"
@@ -310,6 +332,44 @@ export function MaskCanvas({
               drawMode ? "cursor-crosshair pointer-events-auto" : "pointer-events-none"
             }`}
           >
+            {/* Grade visual SAHI (fatiamento 672px com 20% overlap para fissuras submilimétricas) */}
+            {showSahiGrid && (
+              <g className="pointer-events-none">
+                {Array.from({ length: sahiCols - 1 }).map((_, idx) => {
+                  const x = ((idx + 1) / sahiCols) * 1000;
+                  return (
+                    <line
+                      key={`sc-${idx}`}
+                      x1={x}
+                      y1={0}
+                      x2={x}
+                      y2={1000}
+                      stroke="#818CF8"
+                      strokeWidth={2}
+                      strokeDasharray="10 6"
+                      strokeOpacity={0.85}
+                    />
+                  );
+                })}
+                {Array.from({ length: sahiRows - 1 }).map((_, idx) => {
+                  const y = ((idx + 1) / sahiRows) * 1000;
+                  return (
+                    <line
+                      key={`sr-${idx}`}
+                      x1={0}
+                      y1={y}
+                      x2={1000}
+                      y2={y}
+                      stroke="#818CF8"
+                      strokeWidth={2}
+                      strokeDasharray="10 6"
+                      strokeOpacity={0.85}
+                    />
+                  );
+                })}
+              </g>
+            )}
+
             {showMasks &&
               visibleFindings.map((finding) => {
                 const isSelected = finding.id === selectedFindingId;
