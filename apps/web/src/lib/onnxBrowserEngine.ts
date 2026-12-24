@@ -194,93 +194,105 @@ async function createSessionFromBuffer(
   return activeInfo;
 }
 
-async function fetchWithProgressAndCache(
-  url: string,
-  onProgress?: (p: HostedLoadProgress) => void
-): Promise<ArrayBuffer> {
-  // 1. Tenta Cache Storage local primeiro (instantâneo em visitas futuras e 100% offline)
+interface ChunkManifest {
+  fileName: string;
+  totalBytes: number;
+  chunkCount: number;
+  chunks: Array<{ name: string; url: string; size: number }>;
+}
+
+async function fetchSingleChunkWithCache(url: string): Promise<Uint8Array> {
   if (typeof caches !== "undefined") {
     try {
       const cache = await caches.open(ONNX_CACHE_NAME);
       const cached = await cache.match(url);
       if (cached && cached.ok) {
-        onProgress?.({
-          stage: "downloading",
-          percent: 85,
-          detail: "Modelo encontrado no cache local do dispositivo...",
-        });
-        return await cached.arrayBuffer();
+        return new Uint8Array(await cached.arrayBuffer());
       }
     } catch {
-      // Ignora caso Cache Storage esteja indisponível (modo anônimo estrito)
+      // Cache Storage indisponível — segue pela rede
     }
   }
 
-  onProgress?.({
-    stage: "downloading",
-    percent: 5,
-    detail: "Sincronizando modelo RF-DETR-Seg v1.1.0 da infraestrutura Cloud Run...",
-  });
   const resp = await fetch(url);
   if (!resp.ok) {
-    throw new Error(`Falha ao carregar modelo embarcado (${resp.status}).`);
+    throw new Error(`Falha ao baixar parte do modelo (${resp.status}) em ${url}.`);
   }
-
-  const totalBytes = Number(resp.headers.get("content-length") || "0");
-  let buffer: ArrayBuffer;
-
-  if (resp.body && totalBytes > 0) {
-    const reader = resp.body.getReader();
-    const chunks: Uint8Array[] = [];
-    let received = 0;
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (value) {
-        chunks.push(value);
-        received += value.byteLength;
-        const pct = Math.min(88, Math.max(5, Math.round((received / totalBytes) * 85)));
-        const mbDone = (received / (1024 * 1024)).toFixed(1);
-        const mbTot = (totalBytes / (1024 * 1024)).toFixed(1);
-        onProgress?.({
-          stage: "downloading",
-          percent: pct,
-          detail: `Carregando RF-DETR-Seg v1.1.0 (${mbDone} / ${mbTot} MB)...`,
-        });
-      }
-    }
-    const merged = new Uint8Array(received);
-    let offset = 0;
-    for (const chunk of chunks) {
-      merged.set(chunk, offset);
-      offset += chunk.byteLength;
-    }
-    buffer = merged.buffer;
-  } else {
-    buffer = await resp.arrayBuffer();
-  }
-
-  // Salva no Cache Storage para próximas aberturas e uso offline em obra
+  const buf = await resp.arrayBuffer();
   if (typeof caches !== "undefined") {
     try {
       const cache = await caches.open(ONNX_CACHE_NAME);
       await cache.put(
         url,
-        new Response(buffer.slice(0), {
+        new Response(buf.slice(0), {
           headers: { "Content-Type": "application/octet-stream" },
         })
       );
     } catch {
-      // Cota cheia ou armazenamento restrito — segue em memória
+      // Ignora cota cheia
+    }
+  }
+  return new Uint8Array(buf);
+}
+
+async function fetchChunkedModel(
+  manifestUrl: string,
+  onProgress?: (p: HostedLoadProgress) => void
+): Promise<{ bytes: Uint8Array; fileName: string }> {
+  onProgress?.({
+    stage: "downloading",
+    percent: 4,
+    detail: "Lendo manifesto de chunks do modelo RF-DETR-Seg v1.1.0...",
+  });
+  const manResp = await fetch(manifestUrl);
+  if (!manResp.ok) {
+    throw new Error(`Manifesto do modelo indisponível (HTTP ${manResp.status}).`);
+  }
+  const manifest = (await manResp.json()) as ChunkManifest;
+  if (!manifest.chunks || manifest.chunks.length === 0) {
+    throw new Error("Manifesto de chunks vazio.");
+  }
+
+  const parts: Uint8Array[] = new Array(manifest.chunks.length);
+  let completedBytes = 0;
+  let nextIdx = 0;
+  const concurrency = 3;
+
+  async function worker() {
+    while (true) {
+      const idx = nextIdx++;
+      if (idx >= manifest.chunks.length) break;
+      const chunk = manifest.chunks[idx];
+      const data = await fetchSingleChunkWithCache(chunk.url);
+      parts[idx] = data;
+      completedBytes += data.byteLength;
+      const pct = Math.min(88, Math.max(8, Math.round((completedBytes / manifest.totalBytes) * 85)));
+      const mbDone = (completedBytes / (1024 * 1024)).toFixed(1);
+      const mbTot = (manifest.totalBytes / (1024 * 1024)).toFixed(1);
+      onProgress?.({
+        stage: "downloading",
+        percent: pct,
+        detail: `Sincronizando RF-DETR-Seg v1.1.0 (${mbDone} / ${mbTot} MB)...`,
+      });
     }
   }
 
-  return buffer;
+  await Promise.all(
+    Array.from({ length: Math.min(concurrency, manifest.chunks.length) }, () => worker())
+  );
+
+  const merged = new Uint8Array(completedBytes);
+  let offset = 0;
+  for (const part of parts) {
+    merged.set(part, offset);
+    offset += part.byteLength;
+  }
+  return { bytes: merged, fileName: manifest.fileName || "rfdetr_seg_v1.onnx" };
 }
 
 /**
  * Carrega automaticamente o modelo ONNX campeão hospedado na própria infraestrutura Cloud Run
- * (zero download manual pelo usuário final). Deduplicado via singleton promise.
+ * em chunks imutáveis de 14 MiB (zero download manual pelo usuário final).
  */
 export async function ensureHostedOnnxLoaded(
   onProgress?: (p: HostedLoadProgress) => void
@@ -306,10 +318,10 @@ export async function ensureHostedOnnxLoaded(
       if (!statusResp.ok) return null;
       const status = (await statusResp.json()) as {
         hosted_onnx_available?: boolean;
-        hosted_onnx_url?: string | null;
+        hosted_manifest_url?: string | null;
         hosted_metadata_url?: string | null;
       };
-      if (!status.hosted_onnx_available || !status.hosted_onnx_url) {
+      if (!status.hosted_onnx_available || !status.hosted_manifest_url) {
         return null;
       }
 
@@ -325,9 +337,8 @@ export async function ensureHostedOnnxLoaded(
         }
       }
 
-      const fileName = status.hosted_onnx_url.split("/").pop() || "rfdetr_seg_v1.onnx";
+      const { bytes, fileName } = await fetchChunkedModel(status.hosted_manifest_url, onProgress);
       const meta = mergeMetadata(parsedMeta, fileName.replace(/\.onnx$/i, ""));
-      const buffer = await fetchWithProgressAndCache(status.hosted_onnx_url, onProgress);
 
       onProgress?.({
         stage: "initializing",
@@ -335,9 +346,9 @@ export async function ensureHostedOnnxLoaded(
         detail: "Inicializando motor neural ONNX Runtime (WebGPU/WASM)...",
       });
       const info = await createSessionFromBuffer(
-        buffer,
+        bytes,
         fileName,
-        buffer.byteLength,
+        bytes.byteLength,
         meta,
         "hosted_cloud_run"
       );

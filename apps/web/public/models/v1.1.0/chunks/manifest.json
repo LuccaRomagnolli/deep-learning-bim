@@ -1,0 +1,57 @@
+{
+  "fileName": "rfdetr_seg_v1.onnx",
+  "totalBytes": 137381920,
+  "chunkCount": 10,
+  "chunks": [
+    {
+      "name": "rfdetr_seg_v1.onnx.part00",
+      "url": "/models/v1.1.0/chunks/rfdetr_seg_v1.onnx.part00",
+      "size": 14680064
+    },
+    {
+      "name": "rfdetr_seg_v1.onnx.part01",
+      "url": "/models/v1.1.0/chunks/rfdetr_seg_v1.onnx.part01",
+      "size": 14680064
+    },
+    {
+      "name": "rfdetr_seg_v1.onnx.part02",
+      "url": "/models/v1.1.0/chunks/rfdetr_seg_v1.onnx.part02",
+      "size": 14680064
+    },
+    {
+      "name": "rfdetr_seg_v1.onnx.part03",
+      "url": "/models/v1.1.0/chunks/rfdetr_seg_v1.onnx.part03",
+      "size": 14680064
+    },
+    {
+      "name": "rfdetr_seg_v1.onnx.part04",
+      "url": "/models/v1.1.0/chunks/rfdetr_seg_v1.onnx.part04",
+      "size": 14680064
+    },
+    {
+      "name": "rfdetr_seg_v1.onnx.part05",
+      "url": "/models/v1.1.0/chunks/rfdetr_seg_v1.onnx.part05",
+      "size": 14680064
+    },
+    {
+      "name": "rfdetr_seg_v1.onnx.part06",
+      "url": "/models/v1.1.0/chunks/rfdetr_seg_v1.onnx.part06",
+      "size": 14680064
+    },
+    {
+      "name": "rfdetr_seg_v1.onnx.part07",
+      "url": "/models/v1.1.0/chunks/rfdetr_seg_v1.onnx.part07",
+      "size": 14680064
+    },
+    {
+      "name": "rfdetr_seg_v1.onnx.part08",
+      "url": "/models/v1.1.0/chunks/rfdetr_seg_v1.onnx.part08",
+      "size": 14680064
+    },
+    {
+      "name": "rfdetr_seg_v1.onnx.part09",
+      "url": "/models/v1.1.0/chunks/rfdetr_seg_v1.onnx.part09",
+      "size": 5261344
+    }
+  ]
+}
