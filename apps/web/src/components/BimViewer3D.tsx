@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
-import { Box, Layers, Upload } from "lucide-react";
+import { Building, Layers, MapPin, Upload } from "lucide-react";
 import {
   createDemoBimModel,
   parseIfcStepFile,
@@ -26,12 +26,22 @@ interface ElementStatus {
 }
 
 function getElementHeatColor(status: ElementStatus, isSelected: boolean): number {
-  if (isSelected) return 0x2563eb;
-  if (status.criticality === "critico") return 0xef4444;
-  if (status.criticality === "regular") return 0xf59e0b;
-  if (status.criticality === "minimo") return 0x0ea5e9;
-  return 0xcbd5e1;
+  if (isSelected) return 0x0f5c4d;
+  if (status.criticality === "critico") return 0xdc2626;
+  if (status.criticality === "regular") return 0xd97706;
+  if (status.criticality === "minimo") return 0x187965;
+  return 0xd6d3cb;
 }
+
+const FRIENDLY_URGENCY_BADGE: Record<
+  ElementStatus["criticality"],
+  { label: string; cls: string }
+> = {
+  critico: { label: "Urgente", cls: "bg-red-600 text-white" },
+  regular: { label: "Atenção", cls: "bg-amber-500 text-white" },
+  minimo: { label: "Observar", cls: "bg-brand-600 text-white" },
+  clean: { label: "Sem alertas", cls: "bg-canvas text-ink-muted" },
+};
 
 export function BimViewer3D({ images, selectedGuid, onSelectElement }: BimViewer3DProps) {
   const [model, setModel] = useState<ParsedIfcModel>(() => createDemoBimModel());
@@ -43,7 +53,6 @@ export function BimViewer3D({ images, selectedGuid, onSelectElement }: BimViewer
   const onSelectRef = useRef(onSelectElement);
   onSelectRef.current = onSelectElement;
 
-  // Mapeia patologias da vistoria atual por IFC Element GUID
   const statusByGuid = useMemo(() => {
     const map = new Map<string, ElementStatus>();
     for (const img of images) {
@@ -60,7 +69,7 @@ export function BimViewer3D({ images, selectedGuid, onSelectElement }: BimViewer
         prev.count += 1;
         prev.maxGut = Math.max(prev.maxGut, f.gut_score);
         prev.findings.push(f);
-        if (f.criticality_nbr16747 === "critico" || f.gut_score >= 60) {
+        if (f.criticality_nbr16747 === "critico" || f.gut_score >= 48) {
           prev.criticality = "critico";
         } else if (prev.criticality !== "critico" && f.criticality_nbr16747 === "regular") {
           prev.criticality = "regular";
@@ -101,7 +110,7 @@ export function BimViewer3D({ images, selectedGuid, onSelectElement }: BimViewer
     const height = 430;
     renderer.setSize(width, height);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    renderer.setClearColor(0x0f172a, 1);
+    renderer.setClearColor(0x161c1a, 1);
 
     container.innerHTML = "";
     container.appendChild(renderer.domElement);
@@ -116,17 +125,15 @@ export function BimViewer3D({ images, selectedGuid, onSelectElement }: BimViewer
     controls.target.set(0, 2.8, 0);
     controls.update();
 
-    // Iluminação arquitetônica limpa
-    scene.add(new THREE.AmbientLight(0xffffff, 0.72));
-    const dirLight = new THREE.DirectionalLight(0xffffff, 0.9);
+    scene.add(new THREE.AmbientLight(0xffffff, 0.78));
+    const dirLight = new THREE.DirectionalLight(0xfffaf0, 0.9);
     dirLight.position.set(15, 25, 18);
     scene.add(dirLight);
-    const fillLight = new THREE.DirectionalLight(0x93c5fd, 0.35);
+    const fillLight = new THREE.DirectionalLight(0xa7cfc2, 0.35);
     fillLight.position.set(-14, 10, -12);
     scene.add(fillLight);
 
-    // Grade de referência BIM
-    const grid = new THREE.GridHelper(24, 24, 0x334155, 0x1e293b);
+    const grid = new THREE.GridHelper(24, 24, 0x2d3835, 0x1f2825);
     scene.add(grid);
 
     const meshes: THREE.Mesh[] = [];
@@ -150,27 +157,26 @@ export function BimViewer3D({ images, selectedGuid, onSelectElement }: BimViewer
           : xray
             ? 0.25
             : isSlabOrWall
-              ? 0.65
+              ? 0.68
               : 0.9;
 
       const mat = new THREE.MeshStandardMaterial({
         color: baseColor,
         roughness: 0.55,
-        metalness: 0.1,
+        metalness: 0.08,
         transparent: opacity < 1,
         opacity,
-        emissive: isSelected ? 0x1d4ed8 : status.criticality === "critico" ? 0x7f1d1d : 0x000000,
-        emissiveIntensity: isSelected ? 0.35 : status.criticality === "critico" ? 0.3 : 0,
+        emissive: isSelected ? 0x0b473b : status.criticality === "critico" ? 0x7f1d1d : 0x000000,
+        emissiveIntensity: isSelected ? 0.35 : status.criticality === "critico" ? 0.28 : 0,
       });
 
       const mesh = new THREE.Mesh(geom, mat);
       mesh.position.set(el.position[0], el.position[1], el.position[2]);
       scene.add(mesh);
 
-      // Arestas arquitetônicas para leitura nítida de engenharia
       const edges = new THREE.EdgesGeometry(geom);
       const lineMat = new THREE.LineBasicMaterial({
-        color: isSelected ? 0xffffff : status.count > 0 ? 0xfef2f2 : 0x475569,
+        color: isSelected ? 0xffffff : status.count > 0 ? 0xfef2f2 : 0x4b5552,
       });
       mesh.add(new THREE.LineSegments(edges, lineMat));
 
@@ -236,15 +242,14 @@ export function BimViewer3D({ images, selectedGuid, onSelectElement }: BimViewer
 
   return (
     <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
-      <div className="xl:col-span-8 rounded-xl border border-slate-200 bg-white p-4 shadow-sm space-y-3">
-        {/* Barra de controles 3D */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
-          <div className="flex items-center gap-2">
-            <Box className="h-4 w-4 text-blue-600" />
+      <div className="xl:col-span-8 vistora-card p-5 space-y-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-canvas-line pb-3">
+          <div className="flex items-center gap-2.5">
+            <Building className="h-5 w-5 text-brand-600" />
             <div>
-              <h3 className="text-xs font-bold text-slate-900">{model.projectName}</h3>
-              <p className="text-[11px] font-mono text-slate-500">
-                IfcProject: {model.projectGuid} · {visibleElements.length} elementos visíveis
+              <h3 className="text-sm font-bold text-ink">Mapa 3D do Imóvel</h3>
+              <p className="text-xs text-ink-secondary">
+                Veja onde os problemas estão concentrados ou clique em um local para marcá-lo.
               </p>
             </div>
           </div>
@@ -253,9 +258,10 @@ export function BimViewer3D({ images, selectedGuid, onSelectElement }: BimViewer
             <select
               value={storeyFilter}
               onChange={(e) => setStoreyFilter(e.target.value)}
-              className="rounded-md border border-slate-200 bg-white px-2 py-1 text-xs text-slate-700"
+              aria-label="Filtrar por andar"
+              className="rounded-xl border border-canvas-line bg-white px-3 py-1.5 text-xs font-medium text-ink"
             >
-              <option value="all">Todos pavimentos ({model.storeys.length})</option>
+              <option value="all">Todos os andares ({model.storeys.length})</option>
               {model.storeys.map((s) => (
                 <option key={s} value={s}>
                   {s}
@@ -265,18 +271,18 @@ export function BimViewer3D({ images, selectedGuid, onSelectElement }: BimViewer
             <button
               type="button"
               onClick={() => setXray((v) => !v)}
-              className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium ${
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
                 xray
-                  ? "border-blue-600 bg-blue-50 text-blue-700"
-                  : "border-slate-200 text-slate-700 hover:bg-slate-50"
+                  ? "border-brand-600 bg-brand-50 text-brand-800"
+                  : "border-canvas-line text-ink hover:bg-canvas-subtle"
               }`}
             >
               <Layers className="h-3.5 w-3.5" />
-              Raio-X
+              Visão interna
             </button>
-            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-slate-900 px-2.5 py-1 text-xs font-semibold text-white hover:bg-slate-800">
-              <Upload className="h-3.5 w-3.5" />
-              Carregar .ifc
+            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-canvas-line bg-canvas px-3 py-1.5 text-xs font-semibold text-ink hover:bg-canvas-subtle">
+              <Upload className="h-3.5 w-3.5 text-brand-600" />
+              Importar planta 3D (.ifc)
               <input
                 type="file"
                 accept=".ifc"
@@ -291,61 +297,61 @@ export function BimViewer3D({ images, selectedGuid, onSelectElement }: BimViewer
           </div>
         </div>
 
-        {/* Viewport Three.js WebGL */}
         {webglError ? (
-          <div className="rounded-lg border border-dashed border-slate-300 bg-slate-900 p-8 text-center text-xs text-slate-300">
-            WebGL indisponível neste navegador. Selecione qualquer elemento IFC na lista ao lado
-            para vincular o GUID à vistoria.
+          <div className="rounded-2xl border border-dashed border-canvas-line bg-canvas p-8 text-center text-xs text-ink-secondary">
+            A visualização 3D não está disponível neste dispositivo, mas você pode escolher o local
+            na lista ao lado normalmente.
           </div>
         ) : (
           <div
             ref={mountRef}
-            className="w-full overflow-hidden rounded-lg border border-slate-800 bg-slate-950"
+            className="w-full overflow-hidden rounded-2xl border border-canvas-line bg-stone-950"
             style={{ height: 430 }}
           />
         )}
 
-        {/* Legenda de mapa de calor NBR 16747 */}
-        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-secondary">
           <div className="flex flex-wrap items-center gap-3">
-            <span className="inline-flex items-center gap-1">
-              <span className="h-2.5 w-2.5 rounded-sm bg-red-500" /> Crítico (NBR 16747 / GUT ≥ 60)
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2.5 w-2.5 rounded-full bg-red-600" /> Urgente
             </span>
-            <span className="inline-flex items-center gap-1">
-              <span className="h-2.5 w-2.5 rounded-sm bg-amber-500" /> Regular
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2.5 w-2.5 rounded-full bg-amber-500" /> Atenção
             </span>
-            <span className="inline-flex items-center gap-1">
-              <span className="h-2.5 w-2.5 rounded-sm bg-sky-500" /> Mínimo
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2.5 w-2.5 rounded-full bg-brand-500" /> Observar
             </span>
-            <span className="inline-flex items-center gap-1">
-              <span className="h-2.5 w-2.5 rounded-sm bg-blue-600" /> Selecionado
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2.5 w-2.5 rounded-full bg-brand-700 ring-2 ring-brand-200" />{" "}
+              Local selecionado
             </span>
           </div>
-          <span>Arraste para orbitar · Scroll para zoom · Clique para vincular GUID</span>
+          <span className="text-ink-muted">Arraste para girar · Clique em uma parte para selecionar</span>
         </div>
       </div>
 
-      {/* Painel Lateral de Elementos IFC e Patologias Vinculadas */}
-      <div className="xl:col-span-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm flex flex-col gap-3">
-        <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
-          Elementos BIM / Vínculo IFC
-        </h3>
+      {/* Lista lateral amigável de ambientes/estruturas */}
+      <div className="xl:col-span-4 vistora-card p-5 flex flex-col gap-3">
+        <h3 className="text-sm font-bold text-ink">Partes e ambientes do imóvel</h3>
 
         {selectedElement && (
-          <div className="rounded-lg border border-blue-200 bg-blue-50/60 p-3 text-xs space-y-1">
+          <div className="rounded-2xl border border-brand-200 bg-brand-50/70 p-3.5 text-xs space-y-1">
             <div className="flex items-center justify-between">
-              <span className="font-bold text-slate-900">{selectedElement.name}</span>
-              <span className="rounded bg-white px-1.5 py-0.5 font-mono text-[10px] text-blue-800 border border-blue-200">
-                {selectedElement.ifcType}
+              <span className="flex items-center gap-1.5 font-bold text-ink">
+                <MapPin className="h-3.5 w-3.5 text-brand-700" />
+                {selectedElement.name}
+              </span>
+              <span className="rounded-full bg-white px-2.5 py-0.5 text-[11px] font-medium text-brand-800 border border-brand-200">
+                {selectedElement.storey}
               </span>
             </div>
-            <p className="font-mono text-[11px] text-slate-700">GUID: {selectedElement.guid}</p>
-            <p className="text-[11px] text-slate-600">Pavimento: {selectedElement.storey}</p>
-            <div className="pt-1.5 flex items-center justify-between border-t border-blue-100">
-              <span className="text-[11px] font-semibold text-blue-900">
-                {selectedStatus ? `${selectedStatus.count} achados (GUT máx. ${selectedStatus.maxGut})` : "Sem patologias vinculadas"}
-              </span>
-            </div>
+            <p className="text-ink-secondary pt-1">
+              {selectedStatus && selectedStatus.count > 0
+                ? `${selectedStatus.count} ${
+                    selectedStatus.count === 1 ? "problema registrado" : "problemas registrados"
+                  } neste ponto.`
+                : "Nenhum problema registrado neste ponto até agora."}
+            </p>
           </div>
         )}
 
@@ -353,39 +359,25 @@ export function BimViewer3D({ images, selectedGuid, onSelectElement }: BimViewer
           {visibleElements.map((el) => {
             const st = statusByGuid.get(el.guid);
             const active = el.guid === selectedGuid;
+            const badge = FRIENDLY_URGENCY_BADGE[st?.criticality ?? "clean"];
             return (
               <button
                 key={el.guid}
                 type="button"
                 onClick={() => onSelectElement(el)}
-                className={`w-full rounded-lg border p-2 text-left text-xs transition ${
+                className={`w-full rounded-xl border p-2.5 text-left text-xs transition ${
                   active
-                    ? "border-blue-600 bg-blue-50/70"
-                    : "border-slate-200 hover:bg-slate-50"
+                    ? "border-brand-600 bg-brand-50/70"
+                    : "border-canvas-line hover:bg-canvas"
                 }`}
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="font-semibold text-slate-900 truncate">{el.name}</span>
-                  {st && st.count > 0 ? (
-                    <span
-                      className={`rounded px-1.5 py-0.5 text-[10px] font-bold text-white ${
-                        st.criticality === "critico"
-                          ? "bg-red-600"
-                          : st.criticality === "regular"
-                            ? "bg-amber-500"
-                            : "bg-sky-500"
-                      }`}
-                    >
-                      GUT {st.maxGut}
-                    </span>
-                  ) : (
-                    <span className="text-[10px] text-slate-400">OK</span>
-                  )}
+                  <span className="font-semibold text-ink truncate">{el.name}</span>
+                  <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${badge.cls}`}>
+                    {st && st.count > 0 ? `${badge.label} (${st.count})` : "Sem alertas"}
+                  </span>
                 </div>
-                <div className="mt-0.5 flex items-center justify-between text-[10px] text-slate-500">
-                  <span className="font-mono truncate max-w-[160px]">{el.guid}</span>
-                  <span>{el.storey}</span>
-                </div>
+                <div className="mt-0.5 text-[11px] text-ink-muted">{el.storey}</div>
               </button>
             );
           })}

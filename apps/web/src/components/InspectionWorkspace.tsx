@@ -3,25 +3,27 @@
 import { useEffect, useMemo, useState } from "react";
 import { onAuthStateChanged, type User } from "firebase/auth";
 import {
-  AlertTriangle,
-  Box,
+  BookOpen,
+  Building,
   Building2,
   Camera,
-  Cpu,
-  Database,
+  CheckCircle2,
+  ChevronDown,
+  ClipboardList,
+  Clock,
   Download,
   ExternalLink,
   FileText,
-  Image as ImageIcon,
-  ListOrdered,
+  Home,
   LogIn,
   LogOut,
+  MapPin,
   Plus,
   RefreshCw,
-  ShieldCheck,
+  Settings2,
+  Sparkles,
   TrendingUp,
-  Upload,
-  Wifi,
+  UserCheck,
   WifiOff,
 } from "lucide-react";
 import { downloadInspectionBcfZip } from "@/lib/bcfZipClient";
@@ -33,6 +35,13 @@ import {
   subscribeUserInspections,
   updateFindingReviewDoc,
 } from "@/lib/firestoreRepo";
+import {
+  BRAND,
+  LOCATION_PRESETS,
+  getFriendlyPathology,
+  getFriendlyUrgency,
+  getIrisStatusCopy,
+} from "@/lib/friendlyCopy";
 import {
   enqueueOfflinePhoto,
   listOfflinePhotos,
@@ -56,9 +65,11 @@ import { ActiveLearningPanel } from "./ActiveLearningPanel";
 import { BimViewer3D } from "./BimViewer3D";
 import { MaskCanvas } from "./MaskCanvas";
 import { ModelControlPanel } from "./ModelControlPanel";
+import { PathologyGuidePanel } from "./PathologyGuidePanel";
 import { ReviewPanel, type ReviewSubmitPayload } from "./ReviewPanel";
 
-type WorkspaceTab = "inspect2d" | "bim3d" | "gut" | "activelearning" | "model";
+type WorkspaceTab = "diagnose" | "careplan" | "map3d" | "guide" | "specialist";
+type SpecialistSubTab = "iris" | "training";
 
 function makeSampleConcreteDataUrl(variant: 1 | 2): string {
   if (typeof document === "undefined") return "";
@@ -67,17 +78,17 @@ function makeSampleConcreteDataUrl(variant: 1 | 2): string {
   c.height = 540;
   const ctx = c.getContext("2d");
   if (!ctx) return "";
-  ctx.fillStyle = variant === 1 ? "#a3a7ad" : "#b5b8bc";
+  ctx.fillStyle = variant === 1 ? "#a8a59e" : "#b8b5ae";
   ctx.fillRect(0, 0, 720, 540);
   for (let i = 0; i < 3600; i++) {
     const x = (i * 97) % 720;
     const y = (i * 53) % 540;
-    const v = 135 + ((i * 29) % 45);
-    ctx.fillStyle = `rgb(${v},${v},${v + 2})`;
+    const v = 138 + ((i * 29) % 42);
+    ctx.fillStyle = `rgb(${v},${v - 1},${v - 4})`;
     ctx.fillRect(x, y, 3, 3);
   }
   if (variant === 1) {
-    ctx.strokeStyle = "#1f2937";
+    ctx.strokeStyle = "#262320";
     ctx.lineWidth = 6;
     ctx.beginPath();
     ctx.moveTo(140, 70);
@@ -85,12 +96,12 @@ function makeSampleConcreteDataUrl(variant: 1 | 2): string {
     ctx.lineTo(350, 320);
     ctx.lineTo(480, 465);
     ctx.stroke();
-    ctx.fillStyle = "rgba(55,65,81,0.55)";
+    ctx.fillStyle = "rgba(65,58,51,0.5)";
     ctx.beginPath();
     ctx.ellipse(560, 180, 82, 68, 0, 0, Math.PI * 2);
     ctx.fill();
   } else {
-    ctx.fillStyle = "rgba(45,62,80,0.45)";
+    ctx.fillStyle = "rgba(45,68,78,0.45)";
     ctx.beginPath();
     ctx.ellipse(340, 270, 165, 115, 0.2, 0, Math.PI * 2);
     ctx.fill();
@@ -102,18 +113,18 @@ function buildReadOnlyShowcase(): InspectionRead {
   const now = new Date().toISOString();
   return {
     id: "showcase-demo",
-    title: "Vistoria Demonstrativa — Torre A (Entre com Google para salvar)",
-    site_id: "OBRA-SP-2026-TORRE-A",
+    title: "Exemplo: Edifício Aurora — Bloco A",
+    site_id: "EDIFICIO-AURORA-A",
     ifc_project_id: "2O2Fr$t4X7Zf8NOew3FNr2",
     ifc_model_name: "TorreA_Estrutural.ifc",
-    inspector_name: "Eng. Inspetor",
+    inspector_name: "Equipe Vistora",
     status: "open",
     created_at: now,
     images: [
       {
         id: "showcase-img-1",
         inspection_id: "showcase-demo",
-        filename: "pilar_p14_trinca_subsolo.png",
+        filename: "pilar_garagem_trinca.png",
         image_url: makeSampleConcreteDataUrl(1),
         sha256: "showcase-1",
         width: 1024,
@@ -132,11 +143,11 @@ function buildReadOnlyShowcase(): InspectionRead {
           flags: [],
           recommendations: [],
         },
-        model_version: "preview-diagnostic-0.1.0",
-        model_mode: "untrained_diagnostic_preview",
+        model_version: "rfdetr_seg_pathology_v1.1.0",
+        model_mode: "onnx_browser_hosted",
         ifc_element_guid: "3cUahvA8f8gP9xLkQ0mN1B",
         storey: "Subsolo 1",
-        space_name: "Pilar P14",
+        space_name: "Pilar da Garagem (P14)",
         created_at: now,
         findings: [
           {
@@ -146,7 +157,7 @@ function buildReadOnlyShowcase(): InspectionRead {
             label_pt: "Fissura / Trinca / Rachadura",
             group_name: "structural_concrete",
             severity: "high",
-            color_hex: "#EF4444",
+            color_hex: "#DC2626",
             bbox_xyxy: [130, 65, 500, 470],
             polygon_norm: [
               [0.18, 0.11],
@@ -161,19 +172,20 @@ function buildReadOnlyShowcase(): InspectionRead {
             mask_area_ratio: 0.045,
             confidence_raw: 0.88,
             confidence_calibrated: 0.83,
-            decision_zone: "needs_review",
-            model_version: "preview-diagnostic-0.1.0",
+            decision_zone: "confirmed",
+            model_version: "rfdetr_seg_pathology_v1.1.0",
             criticality_nbr16747: "critico",
             pathology_origin: "endogena",
             gut_gravity: 5,
             gut_urgency: 5,
             gut_tendency: 4,
             gut_score: 100,
-            recommended_action: "Escoramento preventivo e injeção de resina epóxi em 48h.",
+            recommended_action:
+              "Solicitar avaliação de um engenheiro civil para verificar a estrutura antes de qualquer pintura.",
             review_status: "approved",
             corrected_class_code: null,
-            reviewer_name: "Eng. Inspetor",
-            reviewer_notes: "Trinca estrutural ativa 0.4mm em pilar P14.",
+            reviewer_name: "Equipe Vistora",
+            reviewer_notes: "Trinca inclinada visível a olho nu no pilar próximo à vaga 14.",
             eligible_for_active_learning: true,
             reviewed_at: now,
           },
@@ -182,7 +194,7 @@ function buildReadOnlyShowcase(): InspectionRead {
       {
         id: "showcase-img-2",
         inspection_id: "showcase-demo",
-        filename: "fachada_norte_infiltracao.png",
+        filename: "parede_externa_umidade.png",
         image_url: makeSampleConcreteDataUrl(2),
         sha256: "showcase-2",
         width: 1024,
@@ -201,8 +213,8 @@ function buildReadOnlyShowcase(): InspectionRead {
           flags: [],
           recommendations: [],
         },
-        model_version: "preview-diagnostic-0.1.0",
-        model_mode: "untrained_diagnostic_preview",
+        model_version: "rfdetr_seg_pathology_v1.1.0",
+        model_mode: "onnx_browser_hosted",
         ifc_element_guid: "5eWcjxC0h0iR1zNmS2oP4J",
         storey: "Térreo",
         space_name: "Parede Fachada Norte",
@@ -227,25 +239,60 @@ function buildReadOnlyShowcase(): InspectionRead {
             confidence_raw: 0.78,
             confidence_calibrated: 0.74,
             decision_zone: "needs_review",
-            model_version: "preview-diagnostic-0.1.0",
+            model_version: "rfdetr_seg_pathology_v1.1.0",
             criticality_nbr16747: "regular",
             pathology_origin: "exogena",
             gut_gravity: 3,
             gut_urgency: 3,
             gut_tendency: 3,
             gut_score: 27,
-            recommended_action: "Revisar impermeabilização da junta e repintar em até 30 dias.",
-            review_status: "approved",
+            recommended_action:
+              "Revisar vedação externa e impermeabilizar antes de repintar a parede.",
+            review_status: "pending",
             corrected_class_code: null,
-            reviewer_name: "Eng. Inspetor",
-            reviewer_notes: "Mancha de umidade recorrente após chuvas.",
+            reviewer_name: null,
+            reviewer_notes: "Mancha escurece sempre após dias de chuva forte.",
             eligible_for_active_learning: true,
-            reviewed_at: now,
+            reviewed_at: null,
           },
         ],
       },
     ],
   };
+}
+
+function slugifySiteId(title: string, customRef: string): string {
+  const base = (customRef.trim() || title.trim() || "IMOVEL")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-zA-Z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .toUpperCase()
+    .slice(0, 48);
+  return base.length >= 2 ? base : `IMOVEL-${new Date().getFullYear()}`;
+}
+
+function VistoraBrandMark() {
+  return (
+    <svg
+      viewBox="0 0 64 64"
+      fill="none"
+      aria-hidden="true"
+      className="h-10 w-10 shrink-0 rounded-xl shadow-sm"
+    >
+      <rect width="64" height="64" rx="16" fill="#0F5C4D" />
+      <path
+        d="M16 48V29C16 20.163 23.163 13 32 13C40.837 13 48 20.163 48 29V48"
+        stroke="#F7F5F0"
+        strokeWidth="3.5"
+        strokeLinecap="round"
+      />
+      <path d="M13 48H51" stroke="#F7F5F0" strokeWidth="3.5" strokeLinecap="round" />
+      <circle cx="32" cy="31" r="9.5" stroke="#F7F5F0" strokeWidth="3" />
+      <circle cx="32" cy="31" r="4.5" fill="#D96B43" />
+      <circle cx="34.5" cy="28.5" r="1.5" fill="#F7F5F0" />
+    </svg>
+  );
 }
 
 export function InspectionWorkspace() {
@@ -258,44 +305,48 @@ export function InspectionWorkspace() {
   const [activeInspectionId, setActiveInspectionId] = useState<string | null>(null);
   const [activeImageId, setActiveImageId] = useState<string | null>(null);
   const [selectedFindingId, setSelectedFindingId] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<WorkspaceTab>("inspect2d");
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>("diagnose");
+  const [specialistSubTab, setSpecialistSubTab] = useState<SpecialistSubTab>("iris");
 
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [infoToast, setInfoToast] = useState<string | null>(null);
 
-  // Formulário Nova Vistoria
+  // Formulário Nova Vistoria (amigável)
   const [showNewModal, setShowNewModal] = useState<boolean>(false);
   const [newTitle, setNewTitle] = useState("");
-  const [newSiteId, setNewSiteId] = useState("");
+  const [newSiteRef, setNewSiteRef] = useState("");
   const [newIfcProject, setNewIfcProject] = useState("");
   const [newIfcModel, setNewIfcModel] = useState("");
-  const [newInspector, setNewInspector] = useState("Eng. Inspetor");
+  const [newInspector, setNewInspector] = useState("Responsável pela vistoria");
+  const [showNewModalAdvanced, setShowNewModalAdvanced] = useState(false);
 
-  // Upload & Vínculo BIM
+  // Localização amigável da foto
+  const [selectedPreset, setSelectedPreset] = useState<string>("Pilar ou Viga");
   const [ifcGuid, setIfcGuid] = useState("3cUahvA8f8gP9xLkQ0mN1B");
   const [storey, setStorey] = useState("Subsolo 1");
   const [spaceName, setSpaceName] = useState("Pilar P14");
+  const [showLocationFields, setShowLocationFields] = useState(false);
   const [uploading, setUploading] = useState(false);
 
-  // Modelo ONNX / Cloud API e Modo Desenho Manual BR
+  // Motor da Íris (carregado automaticamente da infra Cloud Run)
   const [loadedOnnx, setLoadedOnnx] = useState<LoadedOnnxSessionInfo | null>(null);
   const [hostedProgress, setHostedProgress] = useState<HostedLoadProgress | null>(null);
   const [remoteEndpointUrl, setRemoteEndpointUrl] = useState<string>("");
   const [drawMode, setDrawMode] = useState<boolean>(false);
 
-  // PWA Offline-First & Fila Local IndexedDB
+  // Funcionamento sem internet (obra/subsolo)
   const [isOnline, setIsOnline] = useState<boolean>(true);
   const [pendingOffline, setPendingOffline] = useState<OfflinePendingUpload[]>([]);
   const [syncingOffline, setSyncingOffline] = useState<boolean>(false);
 
-  // Modal Laudo Técnico ABNT NBR 16747 (CREA/CAU + ART/RRT + Fotos com Máscaras)
+  // Modal Relatório em PDF
   const [showReportModal, setShowReportModal] = useState<boolean>(false);
+  const [showEngineerSignoff, setShowEngineerSignoff] = useState<boolean>(false);
   const [reportCrea, setReportCrea] = useState<string>("");
   const [reportArt, setReportArt] = useState<string>("");
   const [reportClient, setReportClient] = useState<string>("");
   const [reportSummary, setReportSummary] = useState<string>("");
 
-  // Constrói o showcase, registra Service Worker PWA e pré-carrega o modelo ONNX embarcado v1.1.0
   useEffect(() => {
     setShowcase(buildReadOnlyShowcase());
     setIsOnline(typeof navigator !== "undefined" ? navigator.onLine : true);
@@ -329,7 +380,6 @@ export function InspectionWorkspace() {
     };
   }, []);
 
-  // Gate de autenticação: somente anexa listeners quando user está autenticado
   useEffect(() => {
     let unsubData: (() => void) | null = null;
     const unsubAuth = onAuthStateChanged(auth, (u) => {
@@ -339,7 +389,7 @@ export function InspectionWorkspace() {
       setAuthReady(true);
       if (u) {
         setStandaloneLink(null);
-        setNewInspector(u.displayName || u.email || "Eng. Inspetor");
+        setNewInspector(u.displayName || u.email || "Responsável pela vistoria");
         unsubData = subscribeUserInspections(
           u.uid,
           (items) => {
@@ -380,7 +430,7 @@ export function InspectionWorkspace() {
     activeImage?.findings[0] ??
     null;
 
-  const gutRankedFindings = useMemo(() => {
+  const prioritizedFindings = useMemo(() => {
     if (!activeInspection) return [];
     const items: Array<{ image: InspectionImageRead; finding: FindingRead }> = [];
     for (const img of activeInspection.images) {
@@ -396,6 +446,8 @@ export function InspectionWorkspace() {
     () => buildIfcTemporalEvolution(displayedInspections),
     [displayedInspections]
   );
+
+  const irisStatus = getIrisStatusCopy(loadedOnnx, hostedProgress, remoteEndpointUrl);
 
   async function syncPendingOfflineUploads() {
     if (!isOnline || syncingOffline) return;
@@ -414,9 +466,9 @@ export function InspectionWorkspace() {
         let targetInspId = item.inspectionId;
         if (!targetInspId) {
           targetInspId = await createInspectionDoc(u.uid, {
-            title: `Vistoria Offline Sincronizada (${item.siteId})`,
-            site_id: item.siteId || `OBRA-${new Date().getFullYear()}-OFFLINE`,
-            inspector_name: u.displayName || u.email || "Eng. Inspetor",
+            title: `Vistoria salva sem internet (${item.siteId})`,
+            site_id: item.siteId || `IMOVEL-${new Date().getFullYear()}-OFFLINE`,
+            inspector_name: u.displayName || u.email || "Responsável pela vistoria",
           });
         }
         await saveAnalyzedPhotoDocs(
@@ -431,19 +483,20 @@ export function InspectionWorkspace() {
       }
       setPendingOffline(await listOfflinePhotos());
       if (synced > 0) {
-        setInfoToast(`${synced} foto(s) capturada(s) offline sincronizada(s) com o Firestore!`);
+        setInfoToast(
+          `${synced} foto(s) tirada(s) sem internet foram salvas na sua conta com sucesso.`
+        );
         setTimeout(() => setInfoToast(null), 4500);
       }
     } catch (err) {
       setErrorBanner(
-        err instanceof Error ? err.message : "Erro ao sincronizar fila offline."
+        err instanceof Error ? err.message : "Não foi possível sincronizar as fotos pendentes."
       );
     } finally {
       setSyncingOffline(false);
     }
   }
 
-  // Sincronização automática assim que a conexão e o login estiverem ativos
   useEffect(() => {
     if (isOnline && user && pendingOffline.length > 0 && !syncingOffline) {
       void syncPendingOfflineUploads();
@@ -472,35 +525,40 @@ export function InspectionWorkspace() {
     setErrorBanner(null);
     const u = await ensureSignedIn();
     if (u) {
-      setInfoToast(`Conectado como ${u.displayName || u.email}. Suas vistorias agora são salvas com segurança.`);
+      setInfoToast(
+        `Olá, ${u.displayName || u.email}! Suas vistorias e fotos agora ficam salvas na sua conta.`
+      );
       setTimeout(() => setInfoToast(null), 4000);
     }
   }
 
   async function handleCreateInspection(e: React.FormEvent) {
     e.preventDefault();
-    if (!newTitle.trim() || !newSiteId.trim()) return;
+    if (!newTitle.trim()) return;
     setErrorBanner(null);
     const u = await ensureSignedIn();
     if (!u) return;
 
+    const computedSiteId = slugifySiteId(newTitle, newSiteRef);
+
     try {
       const id = await createInspectionDoc(u.uid, {
         title: newTitle.trim(),
-        site_id: newSiteId.trim(),
+        site_id: computedSiteId,
         ifc_project_id: newIfcProject.trim() || undefined,
         ifc_model_name: newIfcModel.trim() || undefined,
-        inspector_name: newInspector.trim() || u.displayName || "Eng. Inspetor",
+        inspector_name: newInspector.trim() || u.displayName || "Responsável pela vistoria",
       });
       setActiveInspectionId(id);
       setActiveImageId(null);
       setSelectedFindingId(null);
       setShowNewModal(false);
       setNewTitle("");
-      setNewSiteId("");
+      setNewSiteRef("");
       setNewIfcProject("");
       setNewIfcModel("");
-      setInfoToast("Vistoria criada e salva com sucesso.");
+      setActiveTab("diagnose");
+      setInfoToast("Novo imóvel cadastrado! Agora envie a primeira foto para a Íris analisar.");
       setTimeout(() => setInfoToast(null), 3500);
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : "Erro ao criar vistoria.");
@@ -518,13 +576,12 @@ export function InspectionWorkspace() {
       const currentSiteId =
         activeInspection && activeInspection.id !== "showcase-demo"
           ? activeInspection.site_id
-          : `OBRA-${new Date().getFullYear()}-01`;
+          : `IMOVEL-${new Date().getFullYear()}-01`;
       const currentTitle =
         activeInspection && activeInspection.id !== "showcase-demo"
           ? activeInspection.title
-          : "Vistoria Predial — Nova Obra";
+          : "Minha Primeira Vistoria";
 
-      // Modo Offline-First: sem sinal em obra/subsolo -> analisa localmente e enfileira em IndexedDB
       if (!isOnline) {
         const offlineId = `offline-${Date.now()}`;
         await enqueueOfflinePhoto({
@@ -556,7 +613,7 @@ export function InspectionWorkspace() {
         });
         setPendingOffline(await listOfflinePhotos());
         setInfoToast(
-          `Sem internet: foto "${file.name}" + original 4K salvos na fila offline! Sincronização automática ao voltar o sinal.`
+          `Sem internet no momento: a Íris analisou "${file.name}" e guardou no seu aparelho para salvar assim que o sinal voltar.`
         );
         setTimeout(() => setInfoToast(null), 5000);
         return;
@@ -574,7 +631,7 @@ export function InspectionWorkspace() {
           site_id: currentSiteId,
           ifc_project_id: "2O2Fr$t4X7Zf8NOew3FNr2",
           ifc_model_name: "TorreA_Estrutural.ifc",
-          inspector_name: u.displayName || u.email || "Eng. Inspetor",
+          inspector_name: u.displayName || u.email || "Responsável pela vistoria",
         });
         setActiveInspectionId(targetInspectionId);
       }
@@ -591,7 +648,6 @@ export function InspectionWorkspace() {
         }
       );
 
-      // Preserva o arquivo original em resolução total (4K/drone) no Cofre Local para exportação ao Google Drive (5 TB)
       await saveOriginal4kPhoto({
         imageId,
         siteId: currentSiteId,
@@ -610,13 +666,18 @@ export function InspectionWorkspace() {
 
       setActiveImageId(imageId);
       setSelectedFindingId(firstFindingId);
-      setActiveTab("inspect2d");
+      setActiveTab("diagnose");
+      const count = analysis.findings.length;
       setInfoToast(
-        `Foto analisada via ${analysis.modelMode} (QC: ${analysis.qcReport.status.toUpperCase()}) e original 4K arquivado para o Drive!`
+        count > 0
+          ? `Análise concluída! A Íris encontrou ${count} ${
+              count === 1 ? "ponto de atenção" : "pontos de atenção"
+            } na foto.`
+          : "Análise concluída! A Íris não encontrou sinais críticos aparentes nesta foto."
       );
       setTimeout(() => setInfoToast(null), 4500);
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : "Erro ao analisar e salvar foto.");
+      setErrorBanner(err instanceof Error ? err.message : "Erro ao analisar e salvar a foto.");
     } finally {
       setUploading(false);
     }
@@ -629,13 +690,17 @@ export function InspectionWorkspace() {
 
     if (findingId.startsWith("showcase-")) {
       setErrorBanner(
-        "Você está visualizando o exemplo demonstrativo. Crie uma vistoria ou envie uma foto para salvar revisões reais."
+        "Você está explorando o imóvel de exemplo. Envie uma foto sua ou clique em Nova Vistoria para salvar confirmações reais."
       );
       return;
     }
 
     await updateFindingReviewDoc(findingId, payload);
-    setInfoToast("Revisão técnica e Matriz GUT salvas com sucesso.");
+    setInfoToast(
+      payload.reviewStatus === "false_positive"
+        ? "Ponto descartado do diagnóstico e do relatório."
+        : "Diagnóstico confirmado e salvo no seu Plano de Cuidados."
+    );
     setTimeout(() => setInfoToast(null), 3500);
   }
 
@@ -650,7 +715,7 @@ export function InspectionWorkspace() {
 
     if (!activeInspection || !activeImage || activeInspection.id === "showcase-demo") {
       setErrorBanner(
-        "Envie uma foto real (ou crie uma vistoria) antes de salvar anotações manuais de coleta BR."
+        "Envie uma foto do seu imóvel (ou crie uma vistoria) antes de salvar marcações próprias."
       );
       return;
     }
@@ -660,79 +725,79 @@ export function InspectionWorkspace() {
       imageId: activeImage.id,
       classCode: payload.classCode,
       polygonNorm: payload.polygonNorm,
-      reviewerName: u.displayName || activeInspection.inspector_name || "Eng. Inspetor",
+      reviewerName:
+        u.displayName || activeInspection.inspector_name || "Responsável pela vistoria",
       reviewerNotes: payload.notes,
     });
     setSelectedFindingId(findingId);
-    setInfoToast("Polígono manual salvo e marcado como Ground Truth para Active Learning!");
+    setInfoToast("Problema marcado na foto e incluído no diagnóstico!");
     setTimeout(() => setInfoToast(null), 4000);
   }
 
-  const isProductionModelActive = Boolean(loadedOnnx || remoteEndpointUrl);
+  const urgentTotal = prioritizedFindings.filter(
+    ({ finding }) => getFriendlyUrgency(finding).level === "urgent"
+  ).length;
 
   return (
     <div className="min-h-screen flex flex-col">
-      {/* Top Header */}
-      <header className="sticky top-0 z-20 border-b border-slate-800 bg-slate-900 text-white">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3">
+      {/* Cabeçalho Vistora — limpo, acolhedor e sem siglas técnicas */}
+      <header className="sticky top-0 z-20 border-b border-canvas-line bg-white/95 backdrop-blur">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-6">
           <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-blue-600 font-bold text-sm">
-              BIM
-            </div>
+            <VistoraBrandMark />
             <div>
-              <h1 className="text-sm font-bold tracking-tight">
-                Deep Learning BIM · Inspeção Predial de Alta Confiabilidade
-              </h1>
-              <p className="text-[11px] text-slate-300">
-                Segmentação ONNX, Coleta BR Active Learning, Matriz GUT NBR 16747 e 3D BIM/IFC
-              </p>
+              <div className="flex items-center gap-2">
+                <h1 className="text-lg font-extrabold tracking-tight text-ink">{BRAND.appName}</h1>
+                <span className="rounded-full bg-brand-50 px-2.5 py-0.5 text-xs font-semibold text-brand-700">
+                  com a {BRAND.modelName}
+                </span>
+              </div>
+              <p className="text-xs text-ink-secondary">{BRAND.tagline}</p>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <span
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold ${
-                isOnline
-                  ? "border-emerald-700/60 bg-emerald-950/60 text-emerald-300"
-                  : "border-amber-600 bg-amber-950/80 text-amber-200"
-              }`}
-              title="PWA Offline-First ativo (Firestore + IndexedDB)"
-            >
-              {isOnline ? <Wifi className="h-3.5 w-3.5" /> : <WifiOff className="h-3.5 w-3.5" />}
-              {isOnline ? "PWA Online" : "Modo Offline"}
-            </span>
+          <div className="flex flex-wrap items-center gap-2.5">
+            {!isOnline && (
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-300 bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-900">
+                <WifiOff className="h-3.5 w-3.5" />
+                Sem internet (salvando no aparelho)
+              </span>
+            )}
 
             <button
+              id="iris-status-pill"
               type="button"
-              onClick={() => setActiveTab("model")}
-              className="hidden xl:flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-800/80 px-3 py-1.5 text-xs hover:bg-slate-700"
+              onClick={() => {
+                setActiveTab("specialist");
+                setSpecialistSubTab("iris");
+              }}
+              className={`inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-semibold transition ${
+                irisStatus.state === "ready"
+                  ? "border-brand-200 bg-brand-50 text-brand-800 hover:bg-brand-100"
+                  : irisStatus.state === "loading"
+                    ? "border-clay-100 bg-clay-50 text-clay-700"
+                    : "border-canvas-line bg-canvas text-ink-secondary hover:bg-canvas-subtle"
+              }`}
+              title="Ver detalhes sobre a assistente visual Íris"
             >
-              <ShieldCheck
-                className={`h-4 w-4 ${isProductionModelActive ? "text-emerald-400" : "text-blue-400"}`}
-              />
-              <span className="font-mono text-slate-200">
-                {loadedOnnx
-                  ? `ONNX · ${loadedOnnx.metadata.model_version.slice(0, 26)}`
-                  : hostedProgress &&
-                      (hostedProgress.stage === "downloading" ||
-                        hostedProgress.stage === "initializing" ||
-                        hostedProgress.stage === "checking")
-                    ? `Carregando v1.1.0 · ${hostedProgress.percent}%`
-                    : remoteEndpointUrl
-                      ? "ONNX Cloud API · Ativo"
-                      : "RF-DETR-Seg · Modelo ONNX"}
-              </span>
+              {irisStatus.state === "loading" ? (
+                <RefreshCw className="h-3.5 w-3.5 animate-spin text-clay-600" />
+              ) : (
+                <Sparkles className="h-3.5 w-3.5 text-brand-600" />
+              )}
+              <span>{irisStatus.shortLabel}</span>
             </button>
 
             {authReady && user ? (
               <div className="flex items-center gap-2">
-                <span className="hidden sm:inline text-xs text-slate-300 max-w-[160px] truncate">
+                <span className="hidden md:inline text-xs font-medium text-ink-secondary max-w-[150px] truncate">
                   {user.displayName || user.email}
                 </span>
                 <button
+                  id="sign-out-btn"
                   type="button"
                   onClick={() => void signOutUser()}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-2 text-xs font-medium text-slate-200 hover:bg-slate-700"
+                  className="vistora-btn-secondary px-3 py-1.5 text-xs"
                 >
                   <LogOut className="h-3.5 w-3.5" />
                   Sair
@@ -740,97 +805,57 @@ export function InspectionWorkspace() {
               </div>
             ) : (
               <button
+                id="sign-in-btn"
                 type="button"
                 onClick={() => void handleSignInClick()}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-700"
+                className="vistora-btn-secondary px-3.5 py-2 text-xs font-semibold"
               >
-                <LogIn className="h-3.5 w-3.5" />
+                <LogIn className="h-3.5 w-3.5 text-brand-600" />
                 Entrar com Google
               </button>
             )}
 
             <button
+              id="new-inspection-btn"
               type="button"
               onClick={() => setShowNewModal(true)}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-500"
+              className="vistora-btn-primary px-3.5 py-2 text-xs"
             >
               <Plus className="h-4 w-4" />
               Nova Vistoria
             </button>
           </div>
         </div>
+
+        {/* Barra discreta apenas enquanto a Íris carrega pela primeira vez */}
+        {irisStatus.state === "loading" && (
+          <div className="border-t border-canvas-line bg-canvas px-4 py-2 text-xs text-ink-secondary">
+            <div className="mx-auto flex max-w-7xl items-center justify-between gap-3">
+              <span>{irisStatus.bannerMessage}</span>
+              <div className="flex items-center gap-2">
+                <div className="h-1.5 w-28 overflow-hidden rounded-full bg-canvas-line">
+                  <div
+                    className="h-full bg-brand-600 transition-all duration-300"
+                    style={{ width: `${irisStatus.percent}%` }}
+                  />
+                </div>
+                <span className="font-semibold text-brand-700">{irisStatus.percent}%</span>
+              </div>
+            </div>
+          </div>
+        )}
       </header>
 
-      {/* Banner de transparência do modelo ativo */}
-      {isProductionModelActive ? (
-        <div className="border-b border-emerald-200 bg-emerald-50 px-4 py-2 text-xs text-emerald-900">
-          <div className="mx-auto flex max-w-7xl items-center gap-2">
-            <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-600" />
-            <span>
-              <strong>Motor Neural Real Ativo:</strong>{" "}
-              {loadedOnnx
-                ? `${loadedOnnx.source === "hosted_cloud_run" ? "ONNX Embarcado Cloud Run" : "ONNX Runtime Web"} (${loadedOnnx.provider}) executando ${loadedOnnx.metadata.model_version} (${loadedOnnx.metadata.image_size}px · T=${loadedOnnx.metadata.temperature}).`
-                : `Gateway Cloud API (/api/infer) conectado em ${remoteEndpointUrl}.`}{" "}
-              Segmentação de instâncias + roteamento calibrado de 3 zonas ativo.
-            </span>
-          </div>
-        </div>
-      ) : hostedProgress &&
-        (hostedProgress.stage === "checking" ||
-          hostedProgress.stage === "downloading" ||
-          hostedProgress.stage === "initializing") ? (
-        <div className="border-b border-blue-200 bg-blue-50 px-4 py-2 text-xs text-blue-950">
-          <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 flex-wrap">
-            <div className="flex items-center gap-2">
-              <RefreshCw className="h-3.5 w-3.5 shrink-0 animate-spin text-blue-600" />
-              <span>
-                <strong>Inicializando Modelo Embarcado:</strong> {hostedProgress.detail}
-              </span>
-            </div>
-            <div className="flex items-center gap-2">
-              <div className="h-1.5 w-28 overflow-hidden rounded-full bg-blue-200">
-                <div
-                  className="h-full bg-blue-600 transition-all duration-300"
-                  style={{ width: `${hostedProgress.percent}%` }}
-                />
-              </div>
-              <span className="font-mono text-[11px] font-semibold text-blue-800">
-                {hostedProgress.percent}%
-              </span>
-            </div>
-          </div>
-        </div>
-      ) : (
-        <div className="border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-900">
-          <div className="mx-auto flex max-w-7xl items-center justify-between gap-2 flex-wrap">
-            <div className="flex items-center gap-2">
-              <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
-              <span>
-                <strong>Transparência de Confiabilidade:</strong> Sessão ONNX inativa — reative o
-                modelo embarcado na aba Modelo ONNX.
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setActiveTab("model")}
-              className="rounded border border-amber-300 bg-white px-2.5 py-0.5 text-[11px] font-semibold text-amber-900 hover:bg-amber-100"
-            >
-              Abrir Modelo ONNX →
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Banner Fila Offline (Obra / Subsolo sem sinal) */}
+      {/* Fila de fotos sem internet */}
       {(!isOnline || pendingOffline.length > 0) && (
-        <div className="border-b border-indigo-200 bg-indigo-50 px-4 py-2 text-xs text-indigo-950">
+        <div className="border-b border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-950">
           <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <WifiOff className="h-4 w-4 shrink-0 text-indigo-600" />
+              <WifiOff className="h-4 w-4 shrink-0 text-amber-700" />
               <span>
                 {!isOnline
-                  ? "Você está offline: continue fotografando e analisando localmente — tudo fica salvo em IndexedDB."
-                  : `${pendingOffline.length} foto(s) capturada(s) offline aguardando envio ao Firestore.`}
+                  ? "Você está sem internet: pode continuar tirando fotos normalmente — a Íris analisa no aparelho e salva depois."
+                  : `${pendingOffline.length} foto(s) tirada(s) sem internet pronta(s) para salvar na sua conta.`}
               </span>
             </div>
             {isOnline && pendingOffline.length > 0 && (
@@ -838,79 +863,84 @@ export function InspectionWorkspace() {
                 type="button"
                 disabled={syncingOffline}
                 onClick={() => void syncPendingOfflineUploads()}
-                className="inline-flex items-center gap-1.5 rounded bg-indigo-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-brand-600 px-3 py-1 text-xs font-semibold text-white hover:bg-brand-700 disabled:opacity-50"
               >
                 <RefreshCw className={`h-3 w-3 ${syncingOffline ? "animate-spin" : ""}`} />
-                {syncingOffline ? "Sincronizando..." : "Sincronizar Agora"}
+                {syncingOffline ? "Salvando..." : "Salvar agora"}
               </button>
             )}
           </div>
         </div>
       )}
 
-      {/* Fallback de autenticação em iframe embarcado / popup bloqueado */}
       {standaloneLink && (
-        <div className="mx-auto mt-3 w-full max-w-7xl px-4">
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 text-xs text-blue-900">
-            <span>
-              O login do Google precisa ser concluído em uma janela completa do navegador.
-            </span>
+        <div className="mx-auto mt-3 w-full max-w-7xl px-4 sm:px-6">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-brand-200 bg-brand-50 px-4 py-3 text-xs text-brand-900">
+            <span>Para concluir o login com Google, abra o Vistora em uma nova aba.</span>
             <a
               href={standaloneLink}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-3 py-1.5 font-semibold text-white hover:bg-blue-700"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-brand-600 px-3.5 py-1.5 font-semibold text-white hover:bg-brand-700"
             >
               <ExternalLink className="h-3.5 w-3.5" />
-              Open in Browser to Sign In
+              Abrir em nova aba para entrar
             </a>
           </div>
         </div>
       )}
 
       {infoToast && (
-        <div className="mx-auto mt-3 w-full max-w-7xl px-4">
-          <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs text-emerald-800">
-            {infoToast}
+        <div className="mx-auto mt-3 w-full max-w-7xl px-4 sm:px-6">
+          <div className="flex items-center gap-2 rounded-2xl border border-brand-200 bg-brand-50 px-4 py-3 text-xs font-medium text-brand-900">
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-brand-700" />
+            <span>{infoToast}</span>
           </div>
         </div>
       )}
 
       {errorBanner && (
-        <div className="mx-auto mt-3 w-full max-w-7xl px-4">
+        <div className="mx-auto mt-3 w-full max-w-7xl px-4 sm:px-6">
           <div
             role="alert"
-            className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800"
+            className="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-900"
           >
-            <strong>Aviso:</strong> {errorBanner}
+            <strong>Atenção:</strong> {errorBanner}
           </div>
         </div>
       )}
 
-      {/* Main Content */}
-      <main className="mx-auto grid w-full max-w-7xl flex-1 grid-cols-1 gap-5 px-4 py-5 lg:grid-cols-12">
-        {/* Sidebar: Lista de Vistorias */}
+      {/* Conteúdo Principal */}
+      <main className="mx-auto grid w-full max-w-7xl flex-1 grid-cols-1 gap-6 px-4 py-6 sm:px-6 lg:grid-cols-12">
+        {/* Coluna Lateral: Seus Imóveis + Emissão Rápida de Relatório */}
         <aside className="lg:col-span-3 space-y-4">
-          <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-            <div className="mb-3 flex items-center justify-between">
-              <h2 className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-500">
-                <Building2 className="h-4 w-4 text-slate-400" />
-                Vistorias / Obras
+          <div className="vistora-card p-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <h2 className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-ink-secondary">
+                <Home className="h-4 w-4 text-brand-600" />
+                Imóveis e Vistorias
               </h2>
-              <span className="text-xs text-slate-400">{displayedInspections.length}</span>
+              <span className="rounded-full bg-canvas px-2 py-0.5 text-xs font-semibold text-ink-secondary">
+                {displayedInspections.length}
+              </span>
             </div>
 
             {isShowcaseMode && (
-              <p className="mb-2.5 rounded-md bg-blue-50 px-2.5 py-2 text-[11px] text-blue-900 border border-blue-100">
+              <div className="rounded-xl bg-canvas p-3 text-xs leading-relaxed text-ink-secondary">
                 {user
-                  ? "Você ainda não criou uma vistoria própria — clique em Nova Vistoria para começar."
-                  : "Visualizando obra demonstrativa. Clique em Entrar com Google para salvar suas próprias vistorias."}
-              </p>
+                  ? "Este é um exemplo interativo. Clique em Nova Vistoria ou envie uma foto para criar a sua."
+                  : "Explore o exemplo abaixo à vontade. Entre com sua conta Google quando quiser salvar suas próprias fotos."}
+              </div>
             )}
 
             <div className="space-y-2">
               {displayedInspections.map((insp) => {
                 const selected = insp.id === activeInspection?.id;
+                const totalProblems = insp.images.reduce(
+                  (acc, im) =>
+                    acc + im.findings.filter((f) => f.review_status !== "false_positive").length,
+                  0
+                );
                 return (
                   <button
                     key={insp.id}
@@ -921,23 +951,21 @@ export function InspectionWorkspace() {
                       setActiveImageId(firstImg?.id ?? null);
                       setSelectedFindingId(firstImg?.findings[0]?.id ?? null);
                     }}
-                    className={`w-full rounded-lg border p-3 text-left transition ${
+                    className={`w-full rounded-xl border p-3 text-left transition ${
                       selected
-                        ? "border-blue-500 bg-blue-50/60"
-                        : "border-slate-200 hover:bg-slate-50"
+                        ? "border-brand-600 bg-brand-50/70"
+                        : "border-canvas-line hover:bg-canvas"
                     }`}
                   >
-                    <p className="text-xs font-semibold text-slate-900">{insp.title}</p>
-                    <p className="mt-0.5 text-[11px] text-slate-500 font-mono">
-                      site_id: {insp.site_id}
-                    </p>
-                    <div className="mt-1.5 flex items-center justify-between text-[11px] text-slate-500">
-                      <span>{insp.images.length} fotos</span>
-                      {insp.ifc_model_name && (
-                        <span className="truncate max-w-[110px] text-blue-700 font-medium">
-                          IFC vinculado
-                        </span>
-                      )}
+                    <p className="text-sm font-bold text-ink leading-snug">{insp.title}</p>
+                    <div className="mt-1.5 flex items-center justify-between text-xs text-ink-secondary">
+                      <span>
+                        {insp.images.length} {insp.images.length === 1 ? "foto" : "fotos"}
+                      </span>
+                      <span>
+                        {totalProblems}{" "}
+                        {totalProblems === 1 ? "ponto encontrado" : "pontos encontrados"}
+                      </span>
                     </div>
                   </button>
                 );
@@ -945,213 +973,486 @@ export function InspectionWorkspace() {
             </div>
           </div>
 
-          {/* Card de Exportação BCF e Laudo Técnico NBR 16747 */}
+          {/* Card de Relatório Simples e Claro */}
           {activeInspection && (
-            <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm space-y-2">
-              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                Integração BIM / Laudo NBR 16747
-              </h3>
-              <p className="text-xs text-slate-600">
-                Exporte os achados priorizados pela Matriz GUT com GUID IFC para Revit/Navisworks ou
-                emita o Laudo Técnico completo com fotos e máscaras.
-              </p>
+            <div className="vistora-card p-4 space-y-3">
+              <div className="space-y-1">
+                <h3 className="text-sm font-bold text-ink">Relatório pronto para compartilhar</h3>
+                <p className="text-xs leading-relaxed text-ink-secondary">
+                  Gere um documento organizado com as fotos marcadas pela <strong>Íris</strong>,
+                  prioridades e orientações de reparo para enviar ao síndico, proprietário ou
+                  profissional.
+                </p>
+              </div>
               <button
-                type="button"
-                onClick={() => void downloadInspectionBcfZip(activeInspection)}
-                className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-800"
-              >
-                <Download className="h-4 w-4" />
-                Baixar Pacote .bcfzip
-              </button>
-              <button
+                id="open-report-modal-btn"
                 type="button"
                 onClick={() => setShowReportModal(true)}
-                className="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-900 hover:bg-blue-100"
+                className="vistora-btn-primary w-full text-xs"
               >
-                <FileText className="h-4 w-4 text-blue-600" />
-                Laudo NBR 16747 Completo (PDF)
+                <FileText className="h-4 w-4" />
+                Gerar Relatório em PDF
               </button>
             </div>
           )}
         </aside>
 
-        {/* Área Principal */}
-        <section className="lg:col-span-9 space-y-4">
+        {/* Área Principal do Diagnóstico */}
+        <section className="lg:col-span-9 space-y-5">
           {activeInspection && (
             <>
-              {/* Painel de Captura / Upload + Metadados BIM + Navegação de Abas */}
-              <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h2 className="text-sm font-bold text-slate-900">{activeInspection.title}</h2>
-                    <p className="text-xs text-slate-500">
-                      Inspetor: {activeInspection.inspector_name} · Obra:{" "}
-                      <span className="font-mono">{activeInspection.site_id}</span>
-                    </p>
-                  </div>
+              {/* Navegação Principal Limpa */}
+              <div className="vistora-card p-3 sm:p-4 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    id="tab-diagnose"
+                    type="button"
+                    onClick={() => setActiveTab("diagnose")}
+                    className={`inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
+                      activeTab === "diagnose"
+                        ? "bg-brand-600 text-white shadow-sm"
+                        : "text-ink-secondary hover:bg-canvas hover:text-ink"
+                    }`}
+                  >
+                    <Camera className="h-4 w-4" />
+                    Diagnóstico por Foto
+                  </button>
 
-                  {/* Tabs: 2D / 3D BIM / Matriz GUT / Coleta BR / Modelo ONNX */}
-                  <div className="inline-flex flex-wrap rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-xs">
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab("inspect2d")}
-                      className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 font-semibold transition ${
-                        activeTab === "inspect2d"
-                          ? "bg-white text-slate-900 shadow-sm"
-                          : "text-slate-600 hover:text-slate-900"
-                      }`}
-                    >
-                      <ImageIcon className="h-3.5 w-3.5" />
-                      Inspeção 2D
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab("bim3d")}
-                      className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 font-semibold transition ${
-                        activeTab === "bim3d"
-                          ? "bg-white text-blue-700 shadow-sm"
-                          : "text-slate-600 hover:text-slate-900"
-                      }`}
-                    >
-                      <Box className="h-3.5 w-3.5" />
-                      3D BIM/IFC
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab("gut")}
-                      className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 font-semibold transition ${
-                        activeTab === "gut"
-                          ? "bg-white text-red-700 shadow-sm"
-                          : "text-slate-600 hover:text-slate-900"
-                      }`}
-                    >
-                      <ListOrdered className="h-3.5 w-3.5" />
-                      Matriz GUT ({gutRankedFindings.length})
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab("activelearning")}
-                      className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 font-semibold transition ${
-                        activeTab === "activelearning"
-                          ? "bg-white text-emerald-700 shadow-sm"
-                          : "text-slate-600 hover:text-slate-900"
-                      }`}
-                    >
-                      <Database className="h-3.5 w-3.5" />
-                      Coleta BR
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab("model")}
-                      className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 font-semibold transition ${
-                        activeTab === "model"
-                          ? "bg-white text-indigo-700 shadow-sm"
-                          : "text-slate-600 hover:text-slate-900"
-                      }`}
-                    >
-                      <Cpu className="h-3.5 w-3.5" />
-                      Modelo ONNX
-                    </button>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-4">
-                  <input
-                    type="text"
-                    maxLength={64}
-                    placeholder="IFC Element GUID (clique no 3D)"
-                    value={ifcGuid}
-                    onChange={(e) => setIfcGuid(e.target.value)}
-                    className="rounded-md border border-slate-200 px-2.5 py-2 text-xs font-mono"
-                  />
-                  <input
-                    type="text"
-                    maxLength={120}
-                    placeholder="Pavimento (ex.: Subsolo 1)"
-                    value={storey}
-                    onChange={(e) => setStorey(e.target.value)}
-                    className="rounded-md border border-slate-200 px-2.5 py-2 text-xs"
-                  />
-                  <input
-                    type="text"
-                    maxLength={120}
-                    placeholder="Ambiente (ex.: Pilar P14)"
-                    value={spaceName}
-                    onChange={(e) => setSpaceName(e.target.value)}
-                    className="rounded-md border border-slate-200 px-2.5 py-2 text-xs"
-                  />
-                  <label className="inline-flex cursor-pointer items-center justify-center gap-2 rounded-md bg-blue-600 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-700">
-                    {uploading ? (
-                      <>Analisando...</>
-                    ) : (
-                      <>
-                        <Camera className="h-4 w-4" />
-                        <span>Enviar / Fotografar</span>
-                      </>
+                  <button
+                    id="tab-careplan"
+                    type="button"
+                    onClick={() => setActiveTab("careplan")}
+                    className={`inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
+                      activeTab === "careplan"
+                        ? "bg-brand-600 text-white shadow-sm"
+                        : "text-ink-secondary hover:bg-canvas hover:text-ink"
+                    }`}
+                  >
+                    <ClipboardList className="h-4 w-4" />
+                    Plano de Cuidados ({prioritizedFindings.length})
+                    {urgentTotal > 0 && activeTab !== "careplan" && (
+                      <span className="rounded-full bg-red-100 px-1.5 py-0.5 text-[10px] font-bold text-red-700">
+                        {urgentTotal} urgente{urgentTotal > 1 ? "s" : ""}
+                      </span>
                     )}
-                    <input
-                      type="file"
-                      accept="image/*"
-                      capture="environment"
-                      disabled={uploading}
-                      className="hidden"
-                      onChange={(e) => {
-                        const f = e.target.files?.[0];
-                        if (f) void handlePhotoUpload(f);
-                        e.target.value = "";
-                      }}
-                    />
-                  </label>
+                  </button>
+
+                  <button
+                    id="tab-map3d"
+                    type="button"
+                    onClick={() => setActiveTab("map3d")}
+                    className={`inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
+                      activeTab === "map3d"
+                        ? "bg-brand-600 text-white shadow-sm"
+                        : "text-ink-secondary hover:bg-canvas hover:text-ink"
+                    }`}
+                  >
+                    <Building className="h-4 w-4" />
+                    Mapa 3D
+                  </button>
+
+                  <button
+                    id="tab-guide"
+                    type="button"
+                    onClick={() => setActiveTab("guide")}
+                    className={`inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
+                      activeTab === "guide"
+                        ? "bg-brand-600 text-white shadow-sm"
+                        : "text-ink-secondary hover:bg-canvas hover:text-ink"
+                    }`}
+                  >
+                    <BookOpen className="h-4 w-4" />
+                    Guia de Patologias
+                  </button>
                 </div>
 
-                {/* Mini galeria de fotos */}
-                {activeInspection.images.length > 0 && activeTab === "inspect2d" && (
-                  <div className="flex items-center gap-2 overflow-x-auto pb-1">
-                    {activeInspection.images.map((img) => {
-                      const active = img.id === activeImage?.id;
-                      return (
-                        <button
-                          key={img.id}
-                          type="button"
-                          onClick={() => {
-                            setActiveImageId(img.id);
-                            setSelectedFindingId(img.findings[0]?.id ?? null);
-                          }}
-                          className={`shrink-0 rounded-md border px-2.5 py-1.5 text-left text-xs ${
-                            active
-                              ? "border-blue-600 bg-blue-50 text-blue-900 font-semibold"
-                              : "border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
-                          }`}
-                        >
-                          <div className="truncate max-w-[140px]">{img.filename}</div>
-                          <div className="text-[10px] opacity-75">
-                            {img.findings.length} achados · QC {img.qc_status}
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
+                {/* Acesso discreto para especialistas/engenheiros */}
+                <button
+                  id="tab-specialist"
+                  type="button"
+                  onClick={() => setActiveTab("specialist")}
+                  className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium transition ${
+                    activeTab === "specialist"
+                      ? "bg-ink text-white"
+                      : "text-ink-muted hover:bg-canvas hover:text-ink"
+                  }`}
+                >
+                  <Settings2 className="h-3.5 w-3.5" />
+                  Avançado
+                </button>
               </div>
 
-              {/* Conteúdo da Aba Ativa */}
-              {activeTab === "model" ? (
-                <ModelControlPanel
-                  remoteEndpointUrl={remoteEndpointUrl}
-                  onChangeRemoteEndpointUrl={setRemoteEndpointUrl}
-                  onModelStateChange={setLoadedOnnx}
-                  hostedProgress={hostedProgress}
-                  onHostedProgressChange={setHostedProgress}
-                />
-              ) : activeTab === "activelearning" ? (
-                <ActiveLearningPanel
-                  inspections={displayedInspections}
-                  onJumpToDrawMode={() => {
-                    setActiveTab("inspect2d");
-                    setDrawMode(true);
-                  }}
-                />
-              ) : activeTab === "bim3d" ? (
+              {/* ABA 1: DIAGNÓSTICO POR FOTO (Fluxo Guiado Centrado no Usuário) */}
+              {activeTab === "diagnose" && (
+                <div className="space-y-5">
+                  {/* Bloco Guiado de Captura de Patologia */}
+                  <div className="vistora-card p-5 sm:p-6 space-y-4">
+                    <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
+                      <div className="space-y-1 max-w-xl">
+                        <h2 className="text-lg font-bold text-ink">
+                          Viu uma trinca, mancha ou acabamento soltando?
+                        </h2>
+                        <p className="text-sm text-ink-secondary">
+                          Escolha onde fica o local, envie uma foto e a{" "}
+                          <strong className="text-ink">Íris</strong> destaca o problema e explica o
+                          que fazer em segundos.
+                        </p>
+                      </div>
+
+                      <label
+                        id="primary-photo-upload-cta"
+                        className="vistora-btn-primary cursor-pointer px-5 py-3 text-sm shrink-0 shadow-lift"
+                      >
+                        {uploading ? (
+                          <>
+                            <RefreshCw className="h-4 w-4 animate-spin" />
+                            <span>A Íris está analisando…</span>
+                          </>
+                        ) : (
+                          <>
+                            <Camera className="h-5 w-5" />
+                            <span>Fotografar ou enviar imagem</span>
+                          </>
+                        )}
+                        <input
+                          id="photo-file-input"
+                          type="file"
+                          accept="image/*"
+                          capture="environment"
+                          disabled={uploading}
+                          className="hidden"
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            if (f) void handlePhotoUpload(f);
+                            e.target.value = "";
+                          }}
+                        />
+                      </label>
+                    </div>
+
+                    {/* Seletor rápido de local em 1 toque (sem pedir códigos nem GUIDs) */}
+                    <div className="space-y-2.5 border-t border-canvas-line pt-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-ink">
+                          Onde fica o local da próxima foto?
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setShowLocationFields((v) => !v)}
+                          className="inline-flex items-center gap-1 text-xs font-medium text-brand-700 hover:text-brand-800"
+                        >
+                          <span>
+                            {showLocationFields ? "Ocultar detalhes do cômodo" : "Personalizar cômodo ou andar"}
+                          </span>
+                          <ChevronDown
+                            className={`h-3.5 w-3.5 transition-transform ${
+                              showLocationFields ? "rotate-180" : ""
+                            }`}
+                          />
+                        </button>
+                      </div>
+
+                      <div className="flex flex-wrap gap-2">
+                        {LOCATION_PRESETS.map((preset) => {
+                          const active = selectedPreset === preset.label;
+                          return (
+                            <button
+                              key={preset.label}
+                              type="button"
+                              onClick={() => {
+                                setSelectedPreset(preset.label);
+                                setSpaceName(preset.spaceName);
+                                setStorey(preset.storey);
+                                setIfcGuid(preset.ifcGuid);
+                              }}
+                              className={`rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
+                                active
+                                  ? "bg-brand-100 text-brand-900 ring-1 ring-brand-600/30"
+                                  : "border border-canvas-line bg-canvas text-ink-secondary hover:bg-canvas-subtle"
+                              }`}
+                            >
+                              {preset.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      {showLocationFields && (
+                        <div className="grid grid-cols-1 gap-2.5 pt-1 sm:grid-cols-2">
+                          <label className="block text-xs font-medium text-ink-secondary">
+                            Nome do cômodo ou local
+                            <input
+                              type="text"
+                              maxLength={120}
+                              placeholder="Ex.: Quarto do casal, Garagem vaga 14"
+                              value={spaceName}
+                              onChange={(e) => setSpaceName(e.target.value)}
+                              className="vistora-input mt-1 py-2 text-xs"
+                            />
+                          </label>
+                          <label className="block text-xs font-medium text-ink-secondary">
+                            Andar ou bloco (opcional)
+                            <input
+                              type="text"
+                              maxLength={120}
+                              placeholder="Ex.: Térreo, 3º andar, Bloco B"
+                              value={storey}
+                              onChange={(e) => setStorey(e.target.value)}
+                              className="vistora-input mt-1 py-2 text-xs"
+                            />
+                          </label>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Galeria horizontal de fotos deste imóvel */}
+                    {activeInspection.images.length > 0 && (
+                      <div className="flex items-center gap-2 overflow-x-auto border-t border-canvas-line pt-3.5 pb-1">
+                        <span className="shrink-0 text-xs font-semibold text-ink-muted pr-1">
+                          Fotos ({activeInspection.images.length}):
+                        </span>
+                        {activeInspection.images.map((img, index) => {
+                          const active = img.id === activeImage?.id;
+                          const activeCount = img.findings.filter(
+                            (f) => f.review_status !== "false_positive"
+                          ).length;
+                          return (
+                            <button
+                              key={img.id}
+                              type="button"
+                              onClick={() => {
+                                setActiveImageId(img.id);
+                                setSelectedFindingId(img.findings[0]?.id ?? null);
+                              }}
+                              className={`shrink-0 rounded-xl border px-3 py-2 text-left text-xs transition ${
+                                active
+                                  ? "border-brand-600 bg-brand-50 text-brand-900 font-semibold"
+                                  : "border-canvas-line bg-canvas text-ink-secondary hover:bg-canvas-subtle"
+                              }`}
+                            >
+                              <div className="truncate max-w-[165px]">
+                                {img.space_name || `Foto ${index + 1}`}
+                              </div>
+                              <div className="text-[11px] text-ink-muted font-normal">
+                                {activeCount === 0
+                                  ? "Sem alertas"
+                                  : `${activeCount} ${
+                                      activeCount === 1 ? "ponto detectado" : "pontos detectados"
+                                    }`}
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Resultado Visual: Foto com Destaques + Cartões de Diagnóstico da Íris */}
+                  {activeImage ? (
+                    <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">
+                      <div className="xl:col-span-7">
+                        <MaskCanvas
+                          image={activeImage}
+                          selectedFindingId={selectedFinding?.id ?? null}
+                          drawMode={drawMode}
+                          onToggleDrawMode={setDrawMode}
+                          onSelectFinding={(f) => setSelectedFindingId(f.id)}
+                          onCreateManualFinding={handleCreateManualFinding}
+                        />
+                      </div>
+                      <div className="xl:col-span-5">
+                        <ReviewPanel
+                          findings={activeImage.findings}
+                          selectedFinding={selectedFinding}
+                          taxonomy={OFFICIAL_TAXONOMY}
+                          defaultReviewerName={
+                            user?.displayName ||
+                            activeInspection.inspector_name ||
+                            "Responsável pela vistoria"
+                          }
+                          onSelectFinding={(f) => setSelectedFindingId(f.id)}
+                          onSubmitReview={handleReviewSubmit}
+                        />
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="vistora-card p-12 text-center space-y-3">
+                      <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-brand-50 text-brand-600">
+                        <Camera className="h-6 w-6" />
+                      </div>
+                      <h3 className="text-base font-bold text-ink">
+                        Pronto para analisar a primeira foto deste imóvel
+                      </h3>
+                      <p className="mx-auto max-w-md text-sm text-ink-secondary">
+                        Clique em <strong>Fotografar ou enviar imagem</strong> acima. A Íris analisa
+                        a superfície na hora e monta o plano de cuidados automaticamente.
+                      </p>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* ABA 2: PLANO DE CUIDADOS (Substitui a antiga "Matriz GUT" por linguagem humana) */}
+              {activeTab === "careplan" && (
+                <div className="space-y-5">
+                  <div className="vistora-card p-5 sm:p-6 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <h3 className="text-lg font-bold text-ink">
+                          Plano de Cuidados — O que resolver primeiro
+                        </h3>
+                        <p className="text-sm text-ink-secondary">
+                          A Íris organizou os problemas encontrados em{" "}
+                          <strong>{activeInspection.title}</strong> do mais urgente ao mais simples.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowReportModal(true)}
+                        className="vistora-btn-primary text-xs"
+                      >
+                        <FileText className="h-4 w-4" />
+                        Baixar Relatório em PDF
+                      </button>
+                    </div>
+
+                    {prioritizedFindings.length === 0 ? (
+                      <div className="rounded-2xl border border-dashed border-canvas-line bg-canvas p-10 text-center text-sm text-ink-secondary">
+                        Nenhum problema pendente registrado neste imóvel até o momento.
+                      </div>
+                    ) : (
+                      <div className="space-y-3">
+                        {prioritizedFindings.map(({ image, finding }, idx) => {
+                          const friendly = getFriendlyPathology(
+                            finding.corrected_class_code || finding.class_code
+                          );
+                          const urg = getFriendlyUrgency(finding);
+                          return (
+                            <div
+                              key={finding.id}
+                              onClick={() => {
+                                setActiveImageId(image.id);
+                                setSelectedFindingId(finding.id);
+                                setActiveTab("diagnose");
+                              }}
+                              className="cursor-pointer rounded-2xl border border-canvas-line bg-white p-4 transition hover:border-brand-500 hover:shadow-soft"
+                            >
+                              <div className="flex flex-wrap items-start justify-between gap-2">
+                                <div className="flex items-center gap-2.5">
+                                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-canvas text-xs font-bold text-ink">
+                                    {idx + 1}
+                                  </span>
+                                  <div>
+                                    <h4 className="text-base font-bold text-ink">
+                                      {friendly.friendlyName}
+                                    </h4>
+                                    <p className="flex items-center gap-1.5 text-xs text-ink-secondary">
+                                      <MapPin className="h-3.5 w-3.5 text-brand-600" />
+                                      {[image.space_name, image.storey]
+                                        .filter(Boolean)
+                                        .join(" · ") || image.filename}
+                                    </p>
+                                  </div>
+                                </div>
+
+                                <span
+                                  className={`rounded-full px-3 py-1 text-xs font-semibold ${urg.badgeCls}`}
+                                >
+                                  {urg.label} · {urg.actionTag}
+                                </span>
+                              </div>
+
+                              <p className="mt-3 text-sm text-ink-secondary leading-relaxed">
+                                <strong className="text-ink">Recomendação:</strong>{" "}
+                                {finding.recommended_action || friendly.whatToDo}
+                              </p>
+
+                              <div className="mt-3 flex flex-wrap items-center gap-4 text-xs text-ink-muted">
+                                <span className="inline-flex items-center gap-1.5">
+                                  <UserCheck className="h-3.5 w-3.5 text-brand-600" />
+                                  Quem procurar: <strong className="text-ink">{friendly.whoToCall}</strong>
+                                </span>
+                                <span className="inline-flex items-center gap-1.5">
+                                  <Clock className="h-3.5 w-3.5 text-clay-600" />
+                                  Prazo: <strong className="text-ink">{friendly.suggestedTimeframe}</strong>
+                                </span>
+                                <span className="ml-auto font-semibold text-brand-700">
+                                  Ver na foto →
+                                </span>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {/* Evolução ao longo do tempo em linguagem humana */}
+                    {ifcTimeline.length > 0 && (
+                      <div className="mt-6 border-t border-canvas-line pt-5 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <h4 className="flex items-center gap-2 text-sm font-bold text-ink">
+                            <TrendingUp className="h-4 w-4 text-brand-600" />
+                            Acompanhamento dos locais vistoriados
+                          </h4>
+                          <span className="text-xs text-ink-muted">
+                            Compara fotos antigas e novas do mesmo local
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                          {ifcTimeline.map((entry) => {
+                            const badge =
+                              entry.trend === "worsening"
+                                ? {
+                                    label: "Aumentou desde a última foto",
+                                    cls: "bg-red-50 text-red-800 border-red-200",
+                                  }
+                                : entry.trend === "improving"
+                                  ? {
+                                      label: "Melhorou",
+                                      cls: "bg-brand-50 text-brand-800 border-brand-200",
+                                    }
+                                  : entry.trend === "stable"
+                                    ? {
+                                        label: "Estável",
+                                        cls: "bg-canvas text-ink-secondary border-canvas-line",
+                                      }
+                                    : {
+                                        label: "Primeira foto registrada",
+                                        cls: "bg-canvas text-ink-secondary border-canvas-line",
+                                      };
+                            return (
+                              <div
+                                key={entry.ifcGuid}
+                                className="rounded-xl border border-canvas-line bg-canvas/60 p-3.5 text-xs space-y-1.5"
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="font-bold text-ink truncate">
+                                    {entry.spaceLabel}
+                                  </span>
+                                  <span
+                                    className={`shrink-0 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${badge.cls}`}
+                                  >
+                                    {badge.label}
+                                  </span>
+                                </div>
+                                <p className="text-ink-secondary">
+                                  {entry.records.length}{" "}
+                                  {entry.records.length === 1
+                                    ? "foto registrada neste local"
+                                    : "fotos comparadas ao longo do tempo"}
+                                </p>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* ABA 3: MAPA 3D DO IMÓVEL */}
+              {activeTab === "map3d" && (
                 <BimViewer3D
                   images={activeInspection.images}
                   selectedGuid={ifcGuid}
@@ -1161,173 +1462,83 @@ export function InspectionWorkspace() {
                     setSpaceName(el.name);
                   }}
                 />
-              ) : activeTab === "gut" ? (
-                <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm space-y-3">
-                  <div>
-                    <h3 className="text-sm font-bold text-slate-900">
-                      Priorização de Manutenção — Matriz GUT (ABNT NBR 16747)
-                    </h3>
-                    <p className="text-xs text-slate-500">
-                      Ordenação automática por maior pontuação G × U × T. Clique em uma linha para auditar na foto.
-                    </p>
+              )}
+
+              {/* ABA 4: GUIA VISUAL DE PATOLOGIAS */}
+              {activeTab === "guide" && (
+                <PathologyGuidePanel
+                  onStartPhotoWithContext={(suggestedCategory) => {
+                    setSpaceName(suggestedCategory);
+                    setActiveTab("diagnose");
+                  }}
+                />
+              )}
+
+              {/* ABA 5: ÁREA AVANÇADA / PARA ESPECIALISTAS (Esconde ONNX, BCF e Active Learning do fluxo comum) */}
+              {activeTab === "specialist" && (
+                <div className="space-y-4">
+                  <div className="vistora-card p-5 flex flex-wrap items-center justify-between gap-3">
+                    <div className="space-y-0.5">
+                      <h3 className="text-base font-bold text-ink">
+                        Opções para Engenheiros e Especialistas
+                      </h3>
+                      <p className="text-xs text-ink-secondary">
+                        Recursos técnicos opcionais: funcionamento interno da Íris, exportação para
+                        softwares de engenharia (.bcfzip) e curadoria de imagens.
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setSpecialistSubTab("iris")}
+                        className={`rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
+                          specialistSubTab === "iris"
+                            ? "bg-brand-600 text-white"
+                            : "border border-canvas-line bg-canvas text-ink-secondary hover:bg-canvas-subtle"
+                        }`}
+                      >
+                        Sobre a Íris (IA)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSpecialistSubTab("training")}
+                        className={`rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
+                          specialistSubTab === "training"
+                            ? "bg-brand-600 text-white"
+                            : "border border-canvas-line bg-canvas text-ink-secondary hover:bg-canvas-subtle"
+                        }`}
+                      >
+                        Curadoria de Imagens & Treino
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void downloadInspectionBcfZip(activeInspection)}
+                        className="vistora-btn-secondary py-2 text-xs"
+                      >
+                        <Download className="h-3.5 w-3.5 text-brand-600" />
+                        Exportar BIM (.bcfzip)
+                      </button>
+                    </div>
                   </div>
 
-                  {gutRankedFindings.length === 0 ? (
-                    <p className="rounded-lg border border-dashed border-slate-200 p-8 text-center text-xs text-slate-500">
-                      Nenhum achado ativo nesta vistoria ainda.
-                    </p>
+                  {specialistSubTab === "iris" ? (
+                    <ModelControlPanel
+                      remoteEndpointUrl={remoteEndpointUrl}
+                      onChangeRemoteEndpointUrl={setRemoteEndpointUrl}
+                      onModelStateChange={setLoadedOnnx}
+                      hostedProgress={hostedProgress}
+                      onHostedProgressChange={setHostedProgress}
+                    />
                   ) : (
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-left text-xs">
-                        <thead className="border-b border-slate-200 text-[11px] uppercase text-slate-500">
-                          <tr>
-                            <th className="py-2 pr-3">GUT</th>
-                            <th className="py-2 pr-3">Criticidade</th>
-                            <th className="py-2 pr-3">Patologia</th>
-                            <th className="py-2 pr-3">Origem</th>
-                            <th className="py-2 pr-3">Elemento IFC / Local</th>
-                            <th className="py-2">Ação Recomendada</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-100">
-                          {gutRankedFindings.map(({ image, finding }) => (
-                            <tr
-                              key={finding.id}
-                              onClick={() => {
-                                setActiveImageId(image.id);
-                                setSelectedFindingId(finding.id);
-                                setActiveTab("inspect2d");
-                              }}
-                              className="cursor-pointer hover:bg-blue-50/50"
-                            >
-                              <td className="py-2.5 pr-3">
-                                <span
-                                  className={`inline-block rounded px-2 py-0.5 font-mono font-bold text-white ${
-                                    finding.gut_score >= 60
-                                      ? "bg-red-600"
-                                      : finding.gut_score >= 20
-                                        ? "bg-amber-500"
-                                        : "bg-emerald-600"
-                                  }`}
-                                >
-                                  {finding.gut_score}
-                                </span>
-                                <span className="ml-1.5 text-[10px] text-slate-400 font-mono">
-                                  ({finding.gut_gravity}×{finding.gut_urgency}×{finding.gut_tendency})
-                                </span>
-                              </td>
-                              <td className="py-2.5 pr-3 uppercase font-semibold text-[11px]">
-                                {finding.criticality_nbr16747}
-                              </td>
-                              <td className="py-2.5 pr-3 font-semibold text-slate-900">
-                                {finding.label_pt}
-                              </td>
-                              <td className="py-2.5 pr-3 capitalize text-slate-600">
-                                {finding.pathology_origin}
-                              </td>
-                              <td className="py-2.5 pr-3 text-slate-600">
-                                <div>{image.space_name || image.filename}</div>
-                                {image.ifc_element_guid && (
-                                  <div className="font-mono text-[10px] text-blue-700">
-                                    {image.ifc_element_guid}
-                                  </div>
-                                )}
-                              </td>
-                              <td className="py-2.5 text-slate-600 max-w-xs truncate">
-                                {finding.recommended_action || "—"}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-
-                  {/* Evolução Temporal por Elemento BIM/IFC */}
-                  {ifcTimeline.length > 0 && (
-                    <div className="mt-5 border-t border-slate-200 pt-4 space-y-2.5">
-                      <div className="flex items-center justify-between">
-                        <h4 className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-700">
-                          <TrendingUp className="h-4 w-4 text-blue-600" />
-                          Evolução Temporal por Elemento BIM/IFC ({ifcTimeline.length})
-                        </h4>
-                        <span className="text-[11px] text-slate-500">
-                          Histórico cruzado entre todas as vistorias
-                        </span>
-                      </div>
-                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                        {ifcTimeline.map((entry) => {
-                          const latest = entry.records[entry.records.length - 1];
-                          const badge =
-                            entry.trend === "worsening"
-                              ? { label: "Agravamento", cls: "bg-red-100 text-red-800 border-red-200" }
-                              : entry.trend === "improving"
-                                ? { label: "Melhora", cls: "bg-emerald-100 text-emerald-800 border-emerald-200" }
-                                : entry.trend === "stable"
-                                  ? { label: "Estável", cls: "bg-slate-100 text-slate-700 border-slate-200" }
-                                  : { label: "Registro Inicial", cls: "bg-blue-50 text-blue-800 border-blue-200" };
-                          return (
-                            <div
-                              key={entry.ifcGuid}
-                              className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 text-xs space-y-1"
-                            >
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="font-semibold text-slate-900 truncate">
-                                  {entry.spaceLabel}
-                                </span>
-                                <span
-                                  className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${badge.cls}`}
-                                >
-                                  {badge.label}
-                                </span>
-                              </div>
-                              <div className="font-mono text-[10px] text-blue-700 truncate">
-                                GUID: {entry.ifcGuid}
-                              </div>
-                              <div className="flex items-center justify-between text-[11px] text-slate-600 pt-1">
-                                <span>{entry.records.length} registro(s)</span>
-                                <span>
-                                  Último GUT: <strong>{latest.maxGut}</strong> · Área:{" "}
-                                  <strong>{latest.totalAreaPct}%</strong>
-                                </span>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              ) : activeImage ? (
-                <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
-                  <div className="xl:col-span-8">
-                    <MaskCanvas
-                      image={activeImage}
-                      selectedFindingId={selectedFinding?.id ?? null}
-                      drawMode={drawMode}
-                      onToggleDrawMode={setDrawMode}
-                      onSelectFinding={(f) => setSelectedFindingId(f.id)}
-                      onCreateManualFinding={handleCreateManualFinding}
+                    <ActiveLearningPanel
+                      inspections={displayedInspections}
+                      onJumpToDrawMode={() => {
+                        setActiveTab("diagnose");
+                        setDrawMode(true);
+                      }}
                     />
-                  </div>
-                  <div className="xl:col-span-4">
-                    <ReviewPanel
-                      findings={activeImage.findings}
-                      selectedFinding={selectedFinding}
-                      taxonomy={OFFICIAL_TAXONOMY}
-                      defaultReviewerName={
-                        user?.displayName || activeInspection.inspector_name || "Eng. Inspetor"
-                      }
-                      onSelectFinding={(f) => setSelectedFindingId(f.id)}
-                      onSubmitReview={handleReviewSubmit}
-                    />
-                  </div>
-                </div>
-              ) : (
-                <div className="rounded-xl border border-dashed border-slate-300 bg-white p-10 text-center text-xs text-slate-500">
-                  <Upload className="mx-auto mb-2 h-6 w-6 text-slate-400" />
-                  Envie uma foto da vistoria acima ou abra o{" "}
-                  <strong>Visualizador 3D BIM/IFC</strong> para selecionar um elemento estrutural.
+                  )}
                 </div>
               )}
             </>
@@ -1335,93 +1546,118 @@ export function InspectionWorkspace() {
         </section>
       </main>
 
-      {/* Modal Nova Vistoria */}
+      {/* Modal Nova Vistoria — Simples e Humano */}
       {showNewModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/50 p-4 backdrop-blur-xs">
           <form
             onSubmit={handleCreateInspection}
-            className="w-full max-w-md rounded-xl bg-white p-5 shadow-xl space-y-3"
+            className="w-full max-w-md rounded-2xl border border-canvas-line bg-white p-6 shadow-lift space-y-4"
           >
-            <h2 className="text-sm font-bold text-slate-900">Nova Vistoria Predial / BIM</h2>
-            <label className="block text-xs font-medium text-slate-700">
-              Título da Vistoria *
+            <div className="space-y-1">
+              <h2 className="flex items-center gap-2 text-base font-bold text-ink">
+                <Building2 className="h-5 w-5 text-brand-600" />
+                Cadastrar Imóvel ou Vistoria
+              </h2>
+              <p className="text-xs text-ink-secondary">
+                Dê um nome fácil de reconhecer para organizar suas fotos e gerar o relatório.
+              </p>
+            </div>
+
+            <label className="block text-xs font-semibold text-ink">
+              Nome do imóvel ou local *
               <input
                 required
                 minLength={3}
                 maxLength={200}
                 value={newTitle}
                 onChange={(e) => setNewTitle(e.target.value)}
-                placeholder="Ex.: Vistoria Estrutural e Fachada — Torre A"
-                className="mt-1 w-full rounded-md border border-slate-200 px-3 py-2 text-xs"
+                placeholder="Ex.: Apartamento 42 — Edifício Aurora"
+                className="vistora-input mt-1.5"
               />
             </label>
-            <label className="block text-xs font-medium text-slate-700">
-              Identificador da Obra (site_id) *
+
+            <label className="block text-xs font-semibold text-ink">
+              Bloco, endereço ou referência (opcional)
               <input
-                required
-                minLength={2}
                 maxLength={120}
-                value={newSiteId}
-                onChange={(e) => setNewSiteId(e.target.value)}
-                placeholder="Ex.: OBRA-SP-2026-TORRE-A"
-                className="mt-1 w-full rounded-md border border-slate-200 px-3 py-2 text-xs font-mono"
+                value={newSiteRef}
+                onChange={(e) => setNewSiteRef(e.target.value)}
+                placeholder="Ex.: Bloco A, Rua das Palmeiras"
+                className="vistora-input mt-1.5"
               />
             </label>
-            <div className="grid grid-cols-2 gap-2">
-              <label className="block text-xs font-medium text-slate-700">
-                IFC Project ID (opcional)
-                <input
-                  maxLength={120}
-                  value={newIfcProject}
-                  onChange={(e) => setNewIfcProject(e.target.value)}
-                  placeholder="2O2Fr$t4X7Zf8NOew3FNr2"
-                  className="mt-1 w-full rounded-md border border-slate-200 px-3 py-2 text-xs font-mono"
-                />
-              </label>
-              <label className="block text-xs font-medium text-slate-700">
-                Modelo IFC (opcional)
-                <input
-                  maxLength={200}
-                  value={newIfcModel}
-                  onChange={(e) => setNewIfcModel(e.target.value)}
-                  placeholder="TorreA_Estrutural.ifc"
-                  className="mt-1 w-full rounded-md border border-slate-200 px-3 py-2 text-xs"
-                />
-              </label>
-            </div>
-            <label className="block text-xs font-medium text-slate-700">
-              Inspetor Responsável
+
+            <label className="block text-xs font-semibold text-ink">
+              Quem está realizando a vistoria
               <input
                 required
                 minLength={2}
                 maxLength={120}
                 value={newInspector}
                 onChange={(e) => setNewInspector(e.target.value)}
-                className="mt-1 w-full rounded-md border border-slate-200 px-3 py-2 text-xs"
+                className="vistora-input mt-1.5"
               />
             </label>
-            <div className="flex justify-end gap-2 pt-2">
+
+            <div className="border-t border-canvas-line pt-2">
+              <button
+                type="button"
+                onClick={() => setShowNewModalAdvanced((v) => !v)}
+                className="inline-flex items-center gap-1 text-xs font-medium text-ink-muted hover:text-ink"
+              >
+                <span>Vincular arquivo de engenharia 3D (opcional)</span>
+                <ChevronDown
+                  className={`h-3.5 w-3.5 transition-transform ${
+                    showNewModalAdvanced ? "rotate-180" : ""
+                  }`}
+                />
+              </button>
+
+              {showNewModalAdvanced && (
+                <div className="mt-2.5 grid grid-cols-2 gap-2">
+                  <label className="block text-xs text-ink-secondary">
+                    Código do projeto 3D
+                    <input
+                      maxLength={120}
+                      value={newIfcProject}
+                      onChange={(e) => setNewIfcProject(e.target.value)}
+                      placeholder="Opcional"
+                      className="vistora-input mt-1 py-2 text-xs"
+                    />
+                  </label>
+                  <label className="block text-xs text-ink-secondary">
+                    Nome do arquivo .ifc
+                    <input
+                      maxLength={200}
+                      value={newIfcModel}
+                      onChange={(e) => setNewIfcModel(e.target.value)}
+                      placeholder="Ex.: predio.ifc"
+                      className="vistora-input mt-1 py-2 text-xs"
+                    />
+                  </label>
+                </div>
+              )}
+            </div>
+
+            <div className="flex justify-end gap-2.5 pt-2">
               <button
                 type="button"
                 onClick={() => setShowNewModal(false)}
-                className="rounded-md border border-slate-200 px-3 py-2 text-xs font-medium text-slate-600 hover:bg-slate-50"
+                className="vistora-btn-secondary text-xs"
               >
                 Cancelar
               </button>
-              <button
-                type="submit"
-                className="rounded-md bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700"
-              >
-                Criar Vistoria
+              <button type="submit" className="vistora-btn-primary text-xs">
+                Começar Vistoria
               </button>
             </div>
           </form>
         </div>
       )}
 
-      {/* Modal Emissão de Laudo NBR 16747 Completo (PDF) */}
+      {/* Modal Gerar Relatório em PDF */}
       {showReportModal && activeInspection && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/50 p-4 backdrop-blur-xs">
           <form
             onSubmit={(e) => {
               e.preventDefault();
@@ -1432,83 +1668,93 @@ export function InspectionWorkspace() {
                 technicalSummary: reportSummary.trim() || undefined,
               });
               setShowReportModal(false);
-              setInfoToast(
-                "Laudo NBR 16747 completo aberto para impressão/PDF com máscaras e evolução IFC."
-              );
+              setInfoToast("Relatório aberto! Escolha Salvar como PDF na janela de impressão.");
               setTimeout(() => setInfoToast(null), 4000);
             }}
-            className="w-full max-w-lg rounded-xl bg-white p-5 shadow-xl space-y-3"
+            className="w-full max-w-lg rounded-2xl border border-canvas-line bg-white p-6 shadow-lift space-y-4"
           >
-            <div>
-              <h2 className="text-sm font-bold text-slate-900">
-                Emitir Laudo Técnico ABNT NBR 16747 (PDF)
-              </h2>
-              <p className="text-[11px] text-slate-500">
-                Inclui Matriz GUT priorizada, registro fotográfico com máscaras de segmentação,
-                evolução temporal por GUID IFC e bloco de assinatura técnica.
+            <div className="space-y-1">
+              <h2 className="text-base font-bold text-ink">Gerar Relatório da Vistoria (PDF)</h2>
+              <p className="text-xs text-ink-secondary">
+                Reúne todas as fotos com os destaques da <strong>Íris</strong>, prioridades de
+                reparo e recomendações práticas em linguagem clara.
               </p>
             </div>
 
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              <label className="block text-xs font-medium text-slate-700">
-                Registro CREA / CAU
-                <input
-                  maxLength={60}
-                  value={reportCrea}
-                  onChange={(e) => setReportCrea(e.target.value)}
-                  placeholder="Ex.: CREA-SP 5069123456"
-                  className="mt-1 w-full rounded-md border border-slate-200 px-3 py-2 text-xs font-mono"
-                />
-              </label>
-              <label className="block text-xs font-medium text-slate-700">
-                Número da ART / RRT
-                <input
-                  maxLength={60}
-                  value={reportArt}
-                  onChange={(e) => setReportArt(e.target.value)}
-                  placeholder="Ex.: ART 28027230261234567"
-                  className="mt-1 w-full rounded-md border border-slate-200 px-3 py-2 text-xs font-mono"
-                />
-              </label>
-            </div>
-
-            <label className="block text-xs font-medium text-slate-700">
-              Contratante / Condomínio / Construtora
+            <label className="block text-xs font-semibold text-ink">
+              Para quem é este relatório? (opcional)
               <input
                 maxLength={160}
                 value={reportClient}
                 onChange={(e) => setReportClient(e.target.value)}
-                placeholder="Ex.: Condomínio Edifício Horizonte"
-                className="mt-1 w-full rounded-md border border-slate-200 px-3 py-2 text-xs"
+                placeholder="Ex.: Condomínio Edifício Aurora, Proprietário, Construtora"
+                className="vistora-input mt-1.5"
               />
             </label>
 
-            <label className="block text-xs font-medium text-slate-700">
-              Parecer Técnico Conclusivo (opcional)
+            <label className="block text-xs font-semibold text-ink">
+              Observações gerais ou conclusão (opcional)
               <textarea
                 rows={3}
                 maxLength={2000}
                 value={reportSummary}
                 onChange={(e) => setReportSummary(e.target.value)}
-                placeholder="Resumo executivo das condições gerais, urgências estruturais e recomendações de manutenção conforme NBR 16747 / NBR 15575..."
-                className="mt-1 w-full rounded-md border border-slate-200 px-3 py-2 text-xs"
+                placeholder="Ex.: Vistoria realizada após período de chuvas para avaliar infiltração na fachada norte e garagem..."
+                className="vistora-input mt-1.5"
               />
             </label>
 
-            <div className="flex justify-end gap-2 pt-2">
+            <div className="border-t border-canvas-line pt-2">
+              <button
+                type="button"
+                onClick={() => setShowEngineerSignoff((v) => !v)}
+                className="inline-flex items-center gap-1 text-xs font-medium text-brand-700 hover:text-brand-800"
+              >
+                <span>Sou engenheiro/arquiteto e quero incluir CREA/CAU e ART/RRT</span>
+                <ChevronDown
+                  className={`h-3.5 w-3.5 transition-transform ${
+                    showEngineerSignoff ? "rotate-180" : ""
+                  }`}
+                />
+              </button>
+
+              {showEngineerSignoff && (
+                <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  <label className="block text-xs font-medium text-ink-secondary">
+                    Registro CREA / CAU
+                    <input
+                      maxLength={60}
+                      value={reportCrea}
+                      onChange={(e) => setReportCrea(e.target.value)}
+                      placeholder="Ex.: CREA-SP 5069123456"
+                      className="vistora-input mt-1 py-2 text-xs"
+                    />
+                  </label>
+                  <label className="block text-xs font-medium text-ink-secondary">
+                    Número da ART / RRT
+                    <input
+                      maxLength={60}
+                      value={reportArt}
+                      onChange={(e) => setReportArt(e.target.value)}
+                      placeholder="Ex.: ART 28027230261234567"
+                      className="vistora-input mt-1 py-2 text-xs"
+                    />
+                  </label>
+                </div>
+              )}
+            </div>
+
+            <div className="flex justify-end gap-2.5 pt-2">
               <button
                 type="button"
                 onClick={() => setShowReportModal(false)}
-                className="rounded-md border border-slate-200 px-3 py-2 text-xs font-medium text-slate-600 hover:bg-slate-50"
+                className="vistora-btn-secondary text-xs"
               >
                 Cancelar
               </button>
-              <button
-                type="submit"
-                className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700"
-              >
-                <FileText className="h-3.5 w-3.5" />
-                Gerar Laudo Completo
+              <button type="submit" className="vistora-btn-primary text-xs">
+                <FileText className="h-4 w-4" />
+                Abrir Relatório para PDF
               </button>
             </div>
           </form>

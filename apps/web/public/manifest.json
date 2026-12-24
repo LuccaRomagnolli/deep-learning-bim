@@ -1,10 +1,10 @@
 {
-  "name": "Deep Learning BIM — Inspeção de Patologias",
-  "short_name": "DL-BIM",
-  "description": "Detecção e segmentação rigorosa de patologias construtivas, acabamento e degradação com integração BIM/IFC.",
+  "name": "Vistora — Diagnóstico de Imóveis com a Íris",
+  "short_name": "Vistora",
+  "description": "Fotografe paredes, tetos, pisos ou fachadas e receba um diagnóstico claro da Íris com orientações práticas e relatório em PDF.",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#0f172a",
-  "theme_color": "#0f172a",
+  "background_color": "#F7F5F0",
+  "theme_color": "#0F5C4D",
   "orientation": "portrait-primary"
 }

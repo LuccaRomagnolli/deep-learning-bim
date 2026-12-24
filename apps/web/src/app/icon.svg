@@ -1,5 +1,10 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="14" fill="#0f172a"/>
-  <rect x="8" y="8" width="48" height="48" rx="10" fill="#2563eb"/>
-  <text x="32" y="39" text-anchor="middle" fill="#ffffff" font-family="Arial, sans-serif" font-weight="700" font-size="20">BIM</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <rect width="64" height="64" rx="16" fill="#0F5C4D"/>
+  <!-- Moldura arquitetônica em arco -->
+  <path d="M16 48V29C16 20.163 23.163 13 32 13C40.837 13 48 20.163 48 29V48" stroke="#F7F5F0" stroke-width="3.5" stroke-linecap="round"/>
+  <path d="M13 48H51" stroke="#F7F5F0" stroke-width="3.5" stroke-linecap="round"/>
+  <!-- Íris: lente de diagnóstico visual -->
+  <circle cx="32" cy="31" r="9.5" stroke="#F7F5F0" stroke-width="3"/>
+  <circle cx="32" cy="31" r="4.5" fill="#D96B43"/>
+  <circle cx="34.5" cy="28.5" r="1.5" fill="#F7F5F0"/>
 </svg>

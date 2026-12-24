@@ -1,4 +1,5 @@
-const CACHE_NAME = "dl-bim-pwa-v2";
+const CACHE_NAME = "vistora-pwa-v3";
+const MODEL_CACHE_NAME = "dl-bim-onnx-models-v1";
 const PRECACHE_URLS = ["/", "/manifest.json"];
 
 self.addEventListener("install", (event) => {
@@ -15,7 +16,11 @@ self.addEventListener("activate", (event) => {
     caches
       .keys()
       .then((keys) =>
-        Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
+        Promise.all(
+          keys
+            .filter((k) => k !== CACHE_NAME && k !== MODEL_CACHE_NAME)
+            .map((k) => caches.delete(k))
+        )
       )
       .then(() => self.clients.claim())
   );
