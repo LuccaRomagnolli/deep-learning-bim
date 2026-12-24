@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import argparse
+import inspect
 import json
 import os
 import random
 import shutil
+import threading
 import warnings
 from abc import ABC, abstractmethod
 from datetime import UTC, datetime
@@ -19,6 +21,135 @@ from ml.data_engine.coco_validator import validate_coco_dataset
 from ml.data_engine.taxonomy import TaxonomyConfig, load_taxonomy
 from ml.export.onnx_export import write_onnx_bundle_metadata
 from ml.training.config import TrainConfig, load_train_config
+
+CHECKPOINT_SYNC_PATTERNS = (
+    "checkpoint.pth",
+    "checkpoint_best_total.pth",
+    "checkpoint_best_ema.pth",
+    "checkpoint_best_regular.pth",
+    "last.ckpt",
+    "*.ckpt",
+)
+
+
+class CheckpointDriveSyncer:
+    """Sincroniza checkpoints continuamente do NVMe local para o Google Drive durante o treino.
+
+    Usa cópia atômica (`.tmp` -> `os.replace`) e um thread daemon em segundo plano para
+    garantir que nenhum progresso seja perdido caso a sessão do Colab expire antes do fim.
+    """
+
+    def __init__(
+        self,
+        source_dir: Path,
+        drive_dest_dir: Path,
+        poll_interval_s: float = 30.0,
+    ) -> None:
+        self.source_dir = source_dir
+        self.drive_dest_dir = drive_dest_dir
+        self.poll_interval_s = poll_interval_s
+        self._stop_event = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._synced_state: dict[str, tuple[int, int]] = {}
+        self.synced_files: list[str] = []
+
+    def _candidate_files(self) -> list[Path]:
+        found: dict[str, Path] = {}
+        if not self.source_dir.exists():
+            return []
+        for pattern in CHECKPOINT_SYNC_PATTERNS:
+            for path in self.source_dir.glob(pattern):
+                if path.is_file() and not path.name.endswith(".tmp"):
+                    found[path.name] = path
+        return sorted(found.values(), key=lambda p: p.name)
+
+    def sync_once(self) -> list[str]:
+        """Copia apenas checkpoints novos ou modificados para o diretório de backup."""
+        copied: list[str] = []
+        candidates = self._candidate_files()
+        if not candidates:
+            return copied
+        self.drive_dest_dir.mkdir(parents=True, exist_ok=True)
+        for src in candidates:
+            try:
+                stat = src.stat()
+            except OSError:
+                continue
+            sig = (stat.st_size, stat.st_mtime_ns)
+            if stat.st_size == 0 or self._synced_state.get(src.name) == sig:
+                continue
+            dst = self.drive_dest_dir / src.name
+            tmp = self.drive_dest_dir / f".{src.name}.tmp"
+            try:
+                shutil.copy2(src, tmp)
+                os.replace(tmp, dst)
+                self._synced_state[src.name] = sig
+                copied.append(src.name)
+                if src.name not in self.synced_files:
+                    self.synced_files.append(src.name)
+            except OSError as exc:
+                warnings.warn(
+                    f"Aviso no backup contínuo de {src.name} para {self.drive_dest_dir}: {exc}",
+                    RuntimeWarning,
+                    stacklevel=2,
+                )
+                if tmp.exists():
+                    try:
+                        tmp.unlink()
+                    except OSError:
+                        pass
+        return copied
+
+    def _run_loop(self) -> None:
+        while not self._stop_event.wait(self.poll_interval_s):
+            self.sync_once()
+
+    def start(self) -> None:
+        if self._thread is not None:
+            return
+        self._thread = threading.Thread(
+            target=self._run_loop, name="checkpoint-drive-syncer", daemon=True
+        )
+        self._thread.start()
+
+    def stop(self) -> list[str]:
+        self._stop_event.set()
+        if self._thread is not None:
+            self._thread.join(timeout=5.0)
+            self._thread = None
+        return self.sync_once()
+
+
+def resolve_resume_checkpoint(
+    resume_arg: str | None,
+    output_dir: Path,
+    drive_dest_dir: Path | None = None,
+) -> Path | None:
+    """Resolve checkpoint de retomada (`--resume auto` ou caminho explícito)."""
+    if not resume_arg:
+        return None
+    if resume_arg != "auto":
+        explicit = Path(resume_arg)
+        if not explicit.exists():
+            raise FileNotFoundError(f"Checkpoint para retomada não encontrado: {explicit}")
+        return explicit
+
+    search_dirs = [output_dir]
+    if drive_dest_dir is not None:
+        search_dirs.append(drive_dest_dir)
+    for directory in search_dirs:
+        if not directory.exists():
+            continue
+        for fname in ("checkpoint.pth", "last.ckpt"):
+            candidate = directory / fname
+            if candidate.exists() and candidate.stat().st_size > 0:
+                if directory != output_dir:
+                    output_dir.mkdir(parents=True, exist_ok=True)
+                    local_copy = output_dir / fname
+                    shutil.copy2(candidate, local_copy)
+                    return local_copy
+                return candidate
+    return None
 
 
 def set_deterministic_seed(seed: int) -> None:
@@ -137,7 +268,13 @@ class SegmentationTrainerAdapter(ABC):
     license_name: str = "Unknown"
 
     @abstractmethod
-    def train(self, config: TrainConfig, taxonomy: TaxonomyConfig, output_dir: Path) -> Path:
+    def train(
+        self,
+        config: TrainConfig,
+        taxonomy: TaxonomyConfig,
+        output_dir: Path,
+        resume_ckpt: Path | None = None,
+    ) -> Path:
         """Executa o treinamento e retorna o caminho do melhor checkpoint salvo."""
 
 
@@ -146,7 +283,13 @@ class RFDETRSegAdapter(SegmentationTrainerAdapter):
 
     license_name = "Apache-2.0"
 
-    def train(self, config: TrainConfig, taxonomy: TaxonomyConfig, output_dir: Path) -> Path:
+    def train(
+        self,
+        config: TrainConfig,
+        taxonomy: TaxonomyConfig,
+        output_dir: Path,
+        resume_ckpt: Path | None = None,
+    ) -> Path:
         try:
             from rfdetr import RFDETRSegMedium  # type: ignore[import-not-found]
         except ImportError as exc:
@@ -169,19 +312,31 @@ class RFDETRSegAdapter(SegmentationTrainerAdapter):
 
         output_dir.mkdir(parents=True, exist_ok=True)
         model = RFDETRSegMedium(resolution=config.training.image_size)
-        model.train(
-            dataset_dir=str(rfdetr_dataset_dir),
-            epochs=config.training.epochs,
-            batch_size=config.training.batch_size,
-            grad_accum_steps=config.training.grad_accum_steps,
-            lr=config.training.learning_rate,
-            lr_encoder=config.training.lr_encoder,
-            weight_decay=config.training.weight_decay,
-            resolution=config.training.image_size,
-            use_ema=config.training.use_ema,
-            output_dir=str(output_dir),
-        )
-        for name in ("checkpoint_best_total.pth", "checkpoint_best_ema.pth", "checkpoint_best_regular.pth"):
+        train_kwargs: dict[str, Any] = {
+            "dataset_dir": str(rfdetr_dataset_dir),
+            "epochs": config.training.epochs,
+            "batch_size": config.training.batch_size,
+            "grad_accum_steps": config.training.grad_accum_steps,
+            "lr": config.training.learning_rate,
+            "lr_encoder": config.training.lr_encoder,
+            "weight_decay": config.training.weight_decay,
+            "resolution": config.training.image_size,
+            "use_ema": config.training.use_ema,
+            "output_dir": str(output_dir),
+        }
+        if resume_ckpt is not None:
+            sig = inspect.signature(model.train)
+            has_kwargs = any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            )
+            if "resume" in sig.parameters or has_kwargs:
+                train_kwargs["resume"] = str(resume_ckpt)
+        model.train(**train_kwargs)
+        for name in (
+            "checkpoint_best_total.pth",
+            "checkpoint_best_ema.pth",
+            "checkpoint_best_regular.pth",
+        ):
             candidate = output_dir / name
             if candidate.exists():
                 return candidate
@@ -245,7 +400,13 @@ class UltralyticsSegAdapter(SegmentationTrainerAdapter):
 
     license_name = "AGPL-3.0"
 
-    def train(self, config: TrainConfig, taxonomy: TaxonomyConfig, output_dir: Path) -> Path:
+    def train(
+        self,
+        config: TrainConfig,
+        taxonomy: TaxonomyConfig,
+        output_dir: Path,
+        resume_ckpt: Path | None = None,
+    ) -> Path:
         warnings.warn(
             "Ultralytics usa licença AGPL-3.0. Para apps comerciais de código fechado, "
             "utilize RF-DETR-Seg (Apache 2.0) ou adquira licença comercial.",
@@ -259,7 +420,7 @@ class UltralyticsSegAdapter(SegmentationTrainerAdapter):
                 "Pacote 'ultralytics' não instalado. Instale com: uv pip install -e '.[benchmark]'"
             ) from exc
 
-        weights = f"{config.architecture}.pt"
+        weights = str(resume_ckpt) if resume_ckpt is not None else f"{config.architecture}.pt"
         model = YOLO(weights)
         results = model.train(
             data=str(Path(config.dataset.coco_root) / "dataset.yaml"),
@@ -269,6 +430,7 @@ class UltralyticsSegAdapter(SegmentationTrainerAdapter):
             project=str(output_dir),
             name=config.experiment_name,
             seed=config.seed,
+            resume=resume_ckpt is not None,
         )
         return Path(results.save_dir) / "weights" / "best.pt"
 
@@ -291,9 +453,10 @@ def run_training_pipeline(
     image_size_override: int | None = None,
     coco_root_override: Path | None = None,
     experiment_name_override: str | None = None,
+    resume_arg: str | None = None,
     export_onnx_dir: Path | None = None,
 ) -> dict:
-    """Valida dados antes de gastar GPU, executa treino, sincroniza checkpoint e opcionalmente exporta ONNX."""
+    """Valida dados antes de gastar GPU, executa treino com backup contínuo no Drive e exporta ONNX."""
     config = load_train_config(config_path)
     if epochs_override is not None:
         config.training.epochs = epochs_override
@@ -333,6 +496,15 @@ def run_training_pipeline(
         validation_summary = {"train_valid": True, "val_valid": True}
 
     adapter = get_trainer_adapter(config.architecture)
+    drive_dest = (
+        Path(config.training.drive_checkpoint_dir) / config.experiment_name
+        if config.training.drive_checkpoint_dir
+        else None
+    )
+    resume_ckpt = (
+        resolve_resume_checkpoint(resume_arg, output_dir, drive_dest) if not dry_run else None
+    )
+
     run_meta: dict[str, Any] = {
         "experiment_name": config.experiment_name,
         "architecture": config.architecture,
@@ -345,6 +517,7 @@ def run_training_pipeline(
         "batch_size": config.training.batch_size,
         "grad_accum_steps": config.training.grad_accum_steps,
         "image_size": config.training.image_size,
+        "resumed_from": str(resume_ckpt) if resume_ckpt is not None else None,
         "validation": validation_summary,
     }
 
@@ -356,16 +529,33 @@ def run_training_pipeline(
         )
         return run_meta
 
-    best_ckpt = adapter.train(config, taxonomy, output_dir)
+    # Backup contínuo em segundo plano para nunca perder progresso no Google Colab
+    syncer: CheckpointDriveSyncer | None = None
+    if drive_dest is not None:
+        drive_dest.mkdir(parents=True, exist_ok=True)
+        syncer = CheckpointDriveSyncer(
+            source_dir=output_dir,
+            drive_dest_dir=drive_dest,
+            poll_interval_s=30.0,
+        )
+        syncer.start()
+
+    try:
+        best_ckpt = adapter.train(config, taxonomy, output_dir, resume_ckpt=resume_ckpt)
+    finally:
+        if syncer is not None:
+            syncer.stop()
+
     run_meta["best_checkpoint"] = str(best_ckpt)
     run_meta["finished_at"] = datetime.now(UTC).isoformat()
 
-    # Espelha o melhor checkpoint automaticamente no Google Drive quando configurado
-    if config.training.drive_checkpoint_dir and best_ckpt.exists():
-        drive_dest = Path(config.training.drive_checkpoint_dir) / config.experiment_name
+    # Espelha o melhor checkpoint + metadados no Google Drive quando configurado
+    if drive_dest is not None and best_ckpt.exists():
         drive_dest.mkdir(parents=True, exist_ok=True)
         shutil.copy2(best_ckpt, drive_dest / best_ckpt.name)
         run_meta["drive_backup_path"] = str(drive_dest / best_ckpt.name)
+        if syncer is not None:
+            run_meta["continuous_synced_files"] = list(syncer.synced_files)
 
     if export_onnx_dir is not None and best_ckpt.exists() and config.architecture.startswith("rfdetr"):
         onnx_path, meta_path = export_rfdetr_checkpoint_to_onnx(
@@ -378,9 +568,13 @@ def run_training_pipeline(
         run_meta["exported_onnx"] = str(onnx_path)
         run_meta["exported_metadata"] = str(meta_path)
 
-    (output_dir / "run_metadata.json").write_text(
-        json.dumps(run_meta, indent=2), encoding="utf-8"
-    )
+    meta_text = json.dumps(run_meta, indent=2)
+    (output_dir / "run_metadata.json").write_text(meta_text, encoding="utf-8")
+    if drive_dest is not None:
+        (drive_dest / "run_metadata.json").write_text(meta_text, encoding="utf-8")
+    if export_onnx_dir is not None:
+        export_onnx_dir.mkdir(parents=True, exist_ok=True)
+        (export_onnx_dir / "run_metadata.json").write_text(meta_text, encoding="utf-8")
     return run_meta
 
 
@@ -394,6 +588,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--image-size", type=int, default=None, help="Sobrescreve image_size (múltiplo de 36).")
     parser.add_argument("--coco-root", type=Path, default=None, help="Sobrescreve dataset.coco_root.")
     parser.add_argument("--experiment-name", type=str, default=None, help="Sobrescreve experiment_name.")
+    parser.add_argument(
+        "--resume",
+        type=str,
+        default=None,
+        help="Retoma treino a partir de 'auto' (busca checkpoint.pth local/Drive) ou caminho explícito.",
+    )
     parser.add_argument(
         "--export-onnx-dir",
         type=Path,
@@ -412,6 +612,7 @@ def main(argv: list[str] | None = None) -> int:
         image_size_override=args.image_size,
         coco_root_override=args.coco_root,
         experiment_name_override=args.experiment_name,
+        resume_arg=args.resume,
         export_onnx_dir=args.export_onnx_dir,
     )
     print(json.dumps(meta, indent=2, ensure_ascii=False))
