@@ -147,6 +147,15 @@ def resolve_resume_checkpoint(
                     output_dir.mkdir(parents=True, exist_ok=True)
                     local_copy = output_dir / fname
                     shutil.copy2(candidate, local_copy)
+                    for best_name in (
+                        "checkpoint_best_total.pth",
+                        "checkpoint_best_ema.pth",
+                        "checkpoint_best_regular.pth",
+                    ):
+                        best_src = directory / best_name
+                        best_dst = output_dir / best_name
+                        if best_src.exists() and not best_dst.exists():
+                            shutil.copy2(best_src, best_dst)
                     return local_copy
                 return candidate
     return None
