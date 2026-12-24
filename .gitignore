@@ -22,6 +22,7 @@ models/exports/*.onnx
 models/exports/*.pt
 models/exports/*.pth
 models/exports/*.engine
+apps/web/public/models/**/*.onnx
 uploads/
 *.db
 *.sqlite3

@@ -5,7 +5,7 @@ import type { AnalyzedFindingDraft } from "./visionClient";
 
 /**
  * Espelha `ONNXModelBundleMetadata` de `ml/export/onnx_export.py`
- * garantindo paridade exata entre treino Colab -> Google Drive -> App Cloud Run.
+ * garantindo paridade exata entre treino Colab -> Cloud Run -> Navegador (WebGPU/WASM).
  */
 export interface OnnxBundleMetadata {
   model_version: string;
@@ -25,10 +25,17 @@ export interface LoadedOnnxSessionInfo {
   fileName: string;
   fileSizeMb: number;
   provider: string;
+  source: "hosted_cloud_run" | "manual_upload";
   inputNames: string[];
   outputNames: string[];
   metadata: OnnxBundleMetadata;
   loadedAt: string;
+}
+
+export interface HostedLoadProgress {
+  stage: "checking" | "downloading" | "initializing" | "ready" | "error";
+  percent: number;
+  detail: string;
 }
 
 interface OrtTensor {
@@ -59,21 +66,23 @@ interface OrtGlobal {
 }
 
 const ORT_CDN_BASE = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/";
+const ONNX_CACHE_NAME = "dl-bim-onnx-models-v1";
 const IMAGENET_MEAN = [0.485, 0.456, 0.406];
 const IMAGENET_STD = [0.229, 0.224, 0.225];
 
 let activeSession: OrtSession | null = null;
 let activeInfo: LoadedOnnxSessionInfo | null = null;
 let ortLoadPromise: Promise<OrtGlobal> | null = null;
+let hostedLoadPromise: Promise<LoadedOnnxSessionInfo | null> | null = null;
 
 export function getDefaultBundleMetadata(): OnnxBundleMetadata {
   return {
-    model_version: "rfdetr-seg-v1.0.0-onnx",
+    model_version: "rfdetr_seg_pathology_v1.1.0",
     architecture: "rfdetr-seg-medium",
     license: "Apache-2.0",
     taxonomy_version: "1.0.0",
-    taxonomy_fingerprint: "nbr16747-v1",
-    image_size: 672,
+    taxonomy_fingerprint: "b1ec02576fe53d75",
+    image_size: 432,
     temperature: 1.15,
     class_codes: OFFICIAL_TAXONOMY.map((c) => c.code),
     confirm_thresholds: Object.fromEntries(
@@ -92,6 +101,29 @@ export function getLoadedOnnxInfo(): LoadedOnnxSessionInfo | null {
 export function unloadOnnxSession(): void {
   activeSession = null;
   activeInfo = null;
+  hostedLoadPromise = null;
+}
+
+function mergeMetadata(
+  parsed: Partial<OnnxBundleMetadata> | null,
+  fallbackVersion: string
+): OnnxBundleMetadata {
+  const base = getDefaultBundleMetadata();
+  if (!parsed) {
+    return { ...base, model_version: fallbackVersion };
+  }
+  return {
+    ...base,
+    ...parsed,
+    confirm_thresholds: {
+      ...base.confirm_thresholds,
+      ...(parsed.confirm_thresholds || {}),
+    },
+    review_thresholds: {
+      ...base.review_thresholds,
+      ...(parsed.review_thresholds || {}),
+    },
+  };
 }
 
 async function loadOrtRuntime(): Promise<OrtGlobal> {
@@ -126,32 +158,14 @@ async function loadOrtRuntime(): Promise<OrtGlobal> {
   return ortLoadPromise;
 }
 
-export async function loadOnnxModelFiles(
-  onnxFile: File,
-  metadataFile?: File | null
+async function createSessionFromBuffer(
+  buffer: ArrayBuffer | Uint8Array,
+  fileName: string,
+  sizeBytes: number,
+  meta: OnnxBundleMetadata,
+  source: "hosted_cloud_run" | "manual_upload"
 ): Promise<LoadedOnnxSessionInfo> {
   const ort = await loadOrtRuntime();
-
-  let meta = getDefaultBundleMetadata();
-  if (metadataFile) {
-    const parsed = JSON.parse(await metadataFile.text()) as Partial<OnnxBundleMetadata>;
-    meta = {
-      ...meta,
-      ...parsed,
-      confirm_thresholds: {
-        ...meta.confirm_thresholds,
-        ...(parsed.confirm_thresholds || {}),
-      },
-      review_thresholds: {
-        ...meta.review_thresholds,
-        ...(parsed.review_thresholds || {}),
-      },
-    };
-  } else {
-    meta.model_version = onnxFile.name.replace(/\.onnx$/i, "");
-  }
-
-  const buffer = await onnxFile.arrayBuffer();
   let provider = "wasm";
   let session: OrtSession;
   try {
@@ -168,26 +182,205 @@ export async function loadOnnxModelFiles(
 
   activeSession = session;
   activeInfo = {
-    fileName: onnxFile.name,
-    fileSizeMb: Number((onnxFile.size / (1024 * 1024)).toFixed(2)),
+    fileName,
+    fileSizeMb: Number((sizeBytes / (1024 * 1024)).toFixed(2)),
     provider,
+    source,
     inputNames: [...session.inputNames],
     outputNames: [...session.outputNames],
     metadata: meta,
     loadedAt: new Date().toISOString(),
   };
-
   return activeInfo;
 }
 
-function sigmoid(x: number): number {
-  return 1 / (1 + Math.exp(-x));
+async function fetchWithProgressAndCache(
+  url: string,
+  onProgress?: (p: HostedLoadProgress) => void
+): Promise<ArrayBuffer> {
+  // 1. Tenta Cache Storage local primeiro (instantâneo em visitas futuras e 100% offline)
+  if (typeof caches !== "undefined") {
+    try {
+      const cache = await caches.open(ONNX_CACHE_NAME);
+      const cached = await cache.match(url);
+      if (cached && cached.ok) {
+        onProgress?.({
+          stage: "downloading",
+          percent: 85,
+          detail: "Modelo encontrado no cache local do dispositivo...",
+        });
+        return await cached.arrayBuffer();
+      }
+    } catch {
+      // Ignora caso Cache Storage esteja indisponível (modo anônimo estrito)
+    }
+  }
+
+  onProgress?.({
+    stage: "downloading",
+    percent: 5,
+    detail: "Sincronizando modelo RF-DETR-Seg v1.1.0 da infraestrutura Cloud Run...",
+  });
+  const resp = await fetch(url);
+  if (!resp.ok) {
+    throw new Error(`Falha ao carregar modelo embarcado (${resp.status}).`);
+  }
+
+  const totalBytes = Number(resp.headers.get("content-length") || "0");
+  let buffer: ArrayBuffer;
+
+  if (resp.body && totalBytes > 0) {
+    const reader = resp.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let received = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        chunks.push(value);
+        received += value.byteLength;
+        const pct = Math.min(88, Math.max(5, Math.round((received / totalBytes) * 85)));
+        const mbDone = (received / (1024 * 1024)).toFixed(1);
+        const mbTot = (totalBytes / (1024 * 1024)).toFixed(1);
+        onProgress?.({
+          stage: "downloading",
+          percent: pct,
+          detail: `Carregando RF-DETR-Seg v1.1.0 (${mbDone} / ${mbTot} MB)...`,
+        });
+      }
+    }
+    const merged = new Uint8Array(received);
+    let offset = 0;
+    for (const chunk of chunks) {
+      merged.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    buffer = merged.buffer;
+  } else {
+    buffer = await resp.arrayBuffer();
+  }
+
+  // Salva no Cache Storage para próximas aberturas e uso offline em obra
+  if (typeof caches !== "undefined") {
+    try {
+      const cache = await caches.open(ONNX_CACHE_NAME);
+      await cache.put(
+        url,
+        new Response(buffer.slice(0), {
+          headers: { "Content-Type": "application/octet-stream" },
+        })
+      );
+    } catch {
+      // Cota cheia ou armazenamento restrito — segue em memória
+    }
+  }
+
+  return buffer;
 }
 
-function calibrateConfidence(rawProb: number, temperature: number): number {
-  const p = Math.min(1 - 1e-6, Math.max(1e-6, rawProb));
-  const logit = Math.log(p / (1 - p));
-  return Number(sigmoid(logit / Math.max(0.1, temperature)).toFixed(4));
+/**
+ * Carrega automaticamente o modelo ONNX campeão hospedado na própria infraestrutura Cloud Run
+ * (zero download manual pelo usuário final). Deduplicado via singleton promise.
+ */
+export async function ensureHostedOnnxLoaded(
+  onProgress?: (p: HostedLoadProgress) => void
+): Promise<LoadedOnnxSessionInfo | null> {
+  if (activeSession && activeInfo) {
+    onProgress?.({
+      stage: "ready",
+      percent: 100,
+      detail: `Modelo ${activeInfo.metadata.model_version} pronto.`,
+    });
+    return activeInfo;
+  }
+  if (hostedLoadPromise) return hostedLoadPromise;
+
+  hostedLoadPromise = (async () => {
+    try {
+      onProgress?.({
+        stage: "checking",
+        percent: 2,
+        detail: "Verificando modelo embarcado no servidor...",
+      });
+      const statusResp = await fetch("/api/model-status", { cache: "no-store" });
+      if (!statusResp.ok) return null;
+      const status = (await statusResp.json()) as {
+        hosted_onnx_available?: boolean;
+        hosted_onnx_url?: string | null;
+        hosted_metadata_url?: string | null;
+      };
+      if (!status.hosted_onnx_available || !status.hosted_onnx_url) {
+        return null;
+      }
+
+      let parsedMeta: Partial<OnnxBundleMetadata> | null = null;
+      if (status.hosted_metadata_url) {
+        try {
+          const metaResp = await fetch(status.hosted_metadata_url);
+          if (metaResp.ok) {
+            parsedMeta = (await metaResp.json()) as Partial<OnnxBundleMetadata>;
+          }
+        } catch {
+          parsedMeta = null;
+        }
+      }
+
+      const fileName = status.hosted_onnx_url.split("/").pop() || "rfdetr_seg_v1.onnx";
+      const meta = mergeMetadata(parsedMeta, fileName.replace(/\.onnx$/i, ""));
+      const buffer = await fetchWithProgressAndCache(status.hosted_onnx_url, onProgress);
+
+      onProgress?.({
+        stage: "initializing",
+        percent: 92,
+        detail: "Inicializando motor neural ONNX Runtime (WebGPU/WASM)...",
+      });
+      const info = await createSessionFromBuffer(
+        buffer,
+        fileName,
+        buffer.byteLength,
+        meta,
+        "hosted_cloud_run"
+      );
+      onProgress?.({
+        stage: "ready",
+        percent: 100,
+        detail: `Modelo ${info.metadata.model_version} ativo (${info.provider}).`,
+      });
+      return info;
+    } catch (err) {
+      hostedLoadPromise = null;
+      onProgress?.({
+        stage: "error",
+        percent: 0,
+        detail: err instanceof Error ? err.message : "Erro ao inicializar modelo embarcado.",
+      });
+      return null;
+    }
+  })();
+
+  return hostedLoadPromise;
+}
+
+export async function loadOnnxModelFiles(
+  onnxFile: File,
+  metadataFile?: File | null
+): Promise<LoadedOnnxSessionInfo> {
+  let parsedMeta: Partial<OnnxBundleMetadata> | null = null;
+  if (metadataFile) {
+    parsedMeta = JSON.parse(await metadataFile.text()) as Partial<OnnxBundleMetadata>;
+  }
+  const meta = mergeMetadata(parsedMeta, onnxFile.name.replace(/\.onnx$/i, ""));
+  const buffer = await onnxFile.arrayBuffer();
+  return createSessionFromBuffer(buffer, onnxFile.name, onnxFile.size, meta, "manual_upload");
+}
+
+function sigmoid(x: number): number {
+  if (x >= 0) {
+    const z = Math.exp(-x);
+    return 1 / (1 + z);
+  }
+  const z = Math.exp(x);
+  return z / (1 + z);
 }
 
 function boxToOctagon(nx1: number, ny1: number, nx2: number, ny2: number): number[][] {
@@ -209,9 +402,114 @@ function boxToOctagon(nx1: number, ny1: number, nx2: number, ny2: number): numbe
   ];
 }
 
+function pointLineDist(p: number[], a: number[], b: number[]): number {
+  const dx = b[0] - a[0];
+  const dy = b[1] - a[1];
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq === 0) return Math.hypot(p[0] - a[0], p[1] - a[1]);
+  const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / lenSq));
+  return Math.hypot(p[0] - (a[0] + t * dx), p[1] - (a[1] + t * dy));
+}
+
+function simplifyRdp(pts: number[][], eps: number): number[][] {
+  if (pts.length <= 4) return pts;
+  let maxDist = 0;
+  let splitIdx = 0;
+  const end = pts.length - 1;
+  for (let i = 1; i < end; i++) {
+    const d = pointLineDist(pts[i], pts[0], pts[end]);
+    if (d > maxDist) {
+      maxDist = d;
+      splitIdx = i;
+    }
+  }
+  if (maxDist > eps) {
+    const left = simplifyRdp(pts.slice(0, splitIdx + 1), eps);
+    const right = simplifyRdp(pts.slice(splitIdx), eps);
+    return [...left.slice(0, -1), ...right];
+  }
+  return [pts[0], pts[end]];
+}
+
 /**
- * Executa inferência real usando a sessão ONNX ativa (RF-DETR-Seg / DETR / detector compatível).
- * Retorna achados calibrados com Temperature Scaling e roteamento de 3 zonas.
+ * Extrai contorno real da máscara de segmentação `[maskH, maskW]` gerada pelo RF-DETR-Seg
+ * (varredura de contorno horizontal/envelope orgânico + simplificação RDP), mantendo
+ * performance sub-milissegundo e garantindo polígono sempre fechado e válido.
+ */
+function extractMaskPolygon(
+  maskData: Float32Array,
+  queryOffset: number,
+  maskH: number,
+  maskW: number,
+  nx1: number,
+  ny1: number,
+  nx2: number,
+  ny2: number
+): { polygon: number[][]; areaRatio: number } | null {
+  const bx1 = Math.max(0, Math.floor(nx1 * maskW));
+  const by1 = Math.max(0, Math.floor(ny1 * maskH));
+  const bx2 = Math.min(maskW - 1, Math.ceil(nx2 * maskW));
+  const by2 = Math.min(maskH - 1, Math.ceil(ny2 * maskH));
+
+  let positivePx = 0;
+  const leftEdge: number[][] = [];
+  const rightEdge: number[][] = [];
+
+  for (let y = by1; y <= by2; y++) {
+    const rowBase = queryOffset + y * maskW;
+    let rowMin = -1;
+    let rowMax = -1;
+    for (let x = bx1; x <= bx2; x++) {
+      if (maskData[rowBase + x] > 0) {
+        positivePx++;
+        if (rowMin < 0) rowMin = x;
+        rowMax = x;
+      }
+    }
+    if (rowMin >= 0) {
+      const ny = Number(((y + 0.5) / maskH).toFixed(4));
+      leftEdge.push([Number(((rowMin + 0.5) / maskW).toFixed(4)), ny]);
+      if (rowMax > rowMin) {
+        rightEdge.push([Number(((rowMax + 0.5) / maskW).toFixed(4)), ny]);
+      }
+    }
+  }
+
+  if (positivePx < 6 || leftEdge.length < 2) {
+    return null;
+  }
+
+  const rawContour = [...leftEdge, ...rightEdge.reverse()];
+  let simplified = simplifyRdp(rawContour, 0.009);
+  if (simplified.length > 28) {
+    const stride = Math.ceil(simplified.length / 28);
+    simplified = simplified.filter((_, idx) => idx % stride === 0);
+  }
+  if (simplified.length < 3) {
+    return null;
+  }
+
+  const areaRatio = Number(
+    Math.max(0.0005, Math.min(0.95, positivePx / (maskW * maskH))).toFixed(5)
+  );
+  return { polygon: simplified, areaRatio };
+}
+
+function boxIoU(a: [number, number, number, number], b: [number, number, number, number]): number {
+  const ix1 = Math.max(a[0], b[0]);
+  const iy1 = Math.max(a[1], b[1]);
+  const ix2 = Math.min(a[2], b[2]);
+  const iy2 = Math.min(a[3], b[3]);
+  const inter = Math.max(0, ix2 - ix1) * Math.max(0, iy2 - iy1);
+  if (inter <= 0) return 0;
+  const areaA = Math.max(0, a[2] - a[0]) * Math.max(0, a[3] - a[1]);
+  const areaB = Math.max(0, b[2] - b[0]) * Math.max(0, b[3] - b[1]);
+  return inter / Math.max(1e-6, areaA + areaB - inter);
+}
+
+/**
+ * Executa inferência real usando a sessão ONNX ativa (`RF-DETR-Seg-Medium` v1.1.0).
+ * Retorna achados com máscaras reais de segmentação, Temperature Scaling e roteamento de 3 zonas.
  */
 export async function runOnnxBrowserInference(
   img: HTMLImageElement
@@ -222,7 +520,7 @@ export async function runOnnxBrowserInference(
 
   const ort = await loadOrtRuntime();
   const meta = activeInfo.metadata;
-  const size = Math.max(224, Math.min(1024, meta.image_size || 672));
+  const size = Math.max(224, Math.min(1024, meta.image_size || 432));
 
   const canvas = document.createElement("canvas");
   canvas.width = size;
@@ -232,7 +530,7 @@ export async function runOnnxBrowserInference(
   ctx.drawImage(img, 0, 0, size, size);
   const rgba = ctx.getImageData(0, 0, size, size).data;
 
-  // NCHW Float32 normalizado (ImageNet mean/std)
+  // NCHW Float32 normalizado (ImageNet mean/std, exatamente como no rfdetr_inference metadata)
   const planeSize = size * size;
   const tensorData = new Float32Array(3 * planeSize);
   for (let i = 0; i < planeSize; i++) {
@@ -248,7 +546,7 @@ export async function runOnnxBrowserInference(
   const inputTensor = new ort.Tensor("float32", tensorData, [1, 3, size, size]);
   const outputs = await activeSession.run({ [inputName]: inputTensor });
 
-  // Localiza tensores de saída padrão RF-DETR / DETR (dets/boxes [1,Q,4] + labels/logits [1,Q,C])
+  // Tensores oficiais do RF-DETR-Seg: dets [1,200,4], labels [1,200,16], masks [1,200,108,108]
   const outEntries = Object.entries(outputs);
   const boxesTensor =
     outputs.dets ||
@@ -261,39 +559,51 @@ export async function runOnnxBrowserInference(
     outputs.logits ||
     outputs.scores ||
     outEntries.find(([, t]) => t.dims.length === 3 && t.dims[2] !== 4)?.[1];
+  const masksTensor =
+    outputs.masks ||
+    outputs.pred_masks ||
+    outEntries.find(([, t]) => t.dims.length === 4)?.[1];
 
-  const findings: AnalyzedFindingDraft[] = [];
+  interface Candidate {
+    queryIdx: number;
+    classCode: string;
+    confRaw: number;
+    confCal: number;
+    confirmTh: number;
+    box: [number, number, number, number];
+  }
+
+  const candidates: Candidate[] = [];
+  const temperature = Math.max(0.1, meta.temperature || 1.15);
 
   if (boxesTensor && logitsTensor) {
     const numQueries = boxesTensor.dims[1] ?? 0;
     const numClasses = logitsTensor.dims[2] ?? meta.class_codes.length;
     const boxArr = boxesTensor.data as Float32Array;
     const logitArr = logitsTensor.data as Float32Array;
+    const classLimit = Math.min(numClasses, meta.class_codes.length);
 
     for (let q = 0; q < numQueries; q++) {
       let bestClassIdx = -1;
-      let bestRawProb = 0;
-      const classLimit = Math.min(numClasses, meta.class_codes.length);
+      let bestLogit = -Infinity;
       for (let c = 0; c < classLimit; c++) {
-        const val = Number(logitArr[q * numClasses + c]);
-        // Suporta tanto logits quanto probabilidades [0, 1]
-        const prob = val >= 0 && val <= 1 ? val : sigmoid(val);
-        if (prob > bestRawProb) {
-          bestRawProb = prob;
+        const logit = Number(logitArr[q * numClasses + c]);
+        if (logit > bestLogit) {
+          bestLogit = logit;
           bestClassIdx = c;
         }
       }
+      if (bestClassIdx < 0) continue;
 
-      if (bestClassIdx < 0 || bestRawProb < 0.25) continue;
-
+      const confRaw = sigmoid(bestLogit);
+      const confCal = Number(sigmoid(bestLogit / temperature).toFixed(4));
       const classCode = meta.class_codes[bestClassIdx] || "crack_structural";
-      const confCal = calibrateConfidence(bestRawProb, meta.temperature || 1.15);
-      const confirmTh = meta.confirm_thresholds[classCode] ?? 0.78;
-      const reviewTh = meta.review_thresholds[classCode] ?? 0.45;
+      const confirmTh = meta.confirm_thresholds[classCode] ?? 0.72;
+      const reviewTh = meta.review_thresholds[classCode] ?? 0.35;
 
       if (confCal < reviewTh) continue;
 
-      // DETR outputs typically normalized cx, cy, w, h in [0,1] (ou xyxy)
+      // RF-DETR-Seg: box_format = cxcywh_normalized
       const b0 = Number(boxArr[q * 4]);
       const b1 = Number(boxArr[q * 4 + 1]);
       const b2 = Number(boxArr[q * 4 + 2]);
@@ -304,55 +614,95 @@ export async function runOnnxBrowserInference(
       let nx2: number;
       let ny2: number;
       if (b2 <= 1.05 && b3 <= 1.05 && b0 <= 1.05 && b1 <= 1.05) {
-        // Assume cx, cy, w, h normalizado se b2 < b0 ou formato DETR
-        nx1 = b0 - b2 / 2;
-        ny1 = b1 - b3 / 2;
-        nx2 = b0 + b2 / 2;
-        ny2 = b1 + b3 / 2;
-        if (nx1 < -0.1 || ny1 < -0.1) {
-          nx1 = b0;
-          ny1 = b1;
-          nx2 = b2;
-          ny2 = b3;
-        }
+        nx1 = Math.max(0.0, b0 - b2 / 2);
+        ny1 = Math.max(0.0, b1 - b3 / 2);
+        nx2 = Math.min(1.0, b0 + b2 / 2);
+        ny2 = Math.min(1.0, b1 + b3 / 2);
       } else {
-        nx1 = b0 / size;
-        ny1 = b1 / size;
-        nx2 = b2 / size;
-        ny2 = b3 / size;
+        nx1 = Math.max(0.0, b0 / size);
+        ny1 = Math.max(0.0, b1 / size);
+        nx2 = Math.min(1.0, b2 / size);
+        ny2 = Math.min(1.0, b3 / size);
       }
 
-      const poly = boxToOctagon(nx1, ny1, nx2, ny2);
-      const areaRatio = Number(
-        Math.max(0.001, Math.min(0.95, Math.abs((nx2 - nx1) * (ny2 - ny1)))).toFixed(5)
-      );
-      const cls = getTaxonomyByCode(classCode);
-      const d = nbr16747Defaults(cls.default_severity, cls.group);
+      if (nx2 - nx1 < 0.01 || ny2 - ny1 < 0.01) continue;
 
-      findings.push({
-        classCode: cls.code,
-        labelPt: cls.label_pt,
-        groupName: cls.group,
-        severity: cls.default_severity,
-        colorHex: cls.color_hex,
-        polygonNorm: poly,
-        maskAreaRatio: areaRatio,
-        confidenceRaw: Number(bestRawProb.toFixed(4)),
-        confidenceCalibrated: confCal,
-        decisionZone: confCal >= confirmTh ? "confirmed" : "needs_review",
-        modelVersion: meta.model_version,
-        criticalityNbr16747: d.criticality,
-        pathologyOrigin: d.origin,
-        gutGravity: d.g,
-        gutUrgency: d.u,
-        gutTendency: d.t,
-        gutScore: d.g * d.u * d.t,
-        recommendedAction: d.action,
+      candidates.push({
+        queryIdx: q,
+        classCode,
+        confRaw: Number(confRaw.toFixed(4)),
+        confCal,
+        confirmTh,
+        box: [nx1, ny1, nx2, ny2],
       });
-
-      if (findings.length >= 20) break;
     }
   }
+
+  // Ordena por confiança calibrada e aplica NMS por classe (IoU > 0.55)
+  candidates.sort((a, b) => b.confCal - a.confCal);
+  const kept: Candidate[] = [];
+  for (const cand of candidates) {
+    const duplicate = kept.some(
+      (k) => k.classCode === cand.classCode && boxIoU(k.box, cand.box) > 0.55
+    );
+    if (!duplicate) {
+      kept.push(cand);
+      if (kept.length >= 18) break;
+    }
+  }
+
+  const maskArr = masksTensor ? (masksTensor.data as Float32Array) : null;
+  const maskH = masksTensor ? Number(masksTensor.dims[2] ?? 0) : 0;
+  const maskW = masksTensor ? Number(masksTensor.dims[3] ?? 0) : 0;
+
+  const findings: AnalyzedFindingDraft[] = kept.map((cand) => {
+    const [nx1, ny1, nx2, ny2] = cand.box;
+    let poly: number[][] | null = null;
+    let areaRatio = Number(
+      Math.max(0.001, Math.min(0.95, Math.abs((nx2 - nx1) * (ny2 - ny1)))).toFixed(5)
+    );
+
+    if (maskArr && maskH > 0 && maskW > 0) {
+      const extracted = extractMaskPolygon(
+        maskArr,
+        cand.queryIdx * maskH * maskW,
+        maskH,
+        maskW,
+        nx1,
+        ny1,
+        nx2,
+        ny2
+      );
+      if (extracted) {
+        poly = extracted.polygon;
+        areaRatio = extracted.areaRatio;
+      }
+    }
+
+    const cls = getTaxonomyByCode(cand.classCode);
+    const d = nbr16747Defaults(cls.default_severity, cls.group);
+
+    return {
+      classCode: cls.code,
+      labelPt: cls.label_pt,
+      groupName: cls.group,
+      severity: cls.default_severity,
+      colorHex: cls.color_hex,
+      polygonNorm: poly ?? boxToOctagon(nx1, ny1, nx2, ny2),
+      maskAreaRatio: areaRatio,
+      confidenceRaw: cand.confRaw,
+      confidenceCalibrated: cand.confCal,
+      decisionZone: cand.confCal >= cand.confirmTh ? "confirmed" : "needs_review",
+      modelVersion: meta.model_version,
+      criticalityNbr16747: d.criticality,
+      pathologyOrigin: d.origin,
+      gutGravity: d.g,
+      gutUrgency: d.u,
+      gutTendency: d.t,
+      gutScore: d.g * d.u * d.t,
+      recommendedAction: d.action,
+    };
+  });
 
   return { findings, info: activeInfo };
 }

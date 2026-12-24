@@ -40,7 +40,11 @@ import {
   saveOriginal4kPhoto,
   type OfflinePendingUpload,
 } from "@/lib/offlineStorage";
-import type { LoadedOnnxSessionInfo } from "@/lib/onnxBrowserEngine";
+import {
+  ensureHostedOnnxLoaded,
+  type HostedLoadProgress,
+  type LoadedOnnxSessionInfo,
+} from "@/lib/onnxBrowserEngine";
 import {
   buildIfcTemporalEvolution,
   openNbr16747PrintableReport,
@@ -275,6 +279,7 @@ export function InspectionWorkspace() {
 
   // Modelo ONNX / Cloud API e Modo Desenho Manual BR
   const [loadedOnnx, setLoadedOnnx] = useState<LoadedOnnxSessionInfo | null>(null);
+  const [hostedProgress, setHostedProgress] = useState<HostedLoadProgress | null>(null);
   const [remoteEndpointUrl, setRemoteEndpointUrl] = useState<string>("");
   const [drawMode, setDrawMode] = useState<boolean>(false);
 
@@ -290,11 +295,20 @@ export function InspectionWorkspace() {
   const [reportClient, setReportClient] = useState<string>("");
   const [reportSummary, setReportSummary] = useState<string>("");
 
-  // Constrói o showcase apenas no cliente (usa canvas 2D) + registra Service Worker PWA
+  // Constrói o showcase, registra Service Worker PWA e pré-carrega o modelo ONNX embarcado v1.1.0
   useEffect(() => {
     setShowcase(buildReadOnlyShowcase());
     setIsOnline(typeof navigator !== "undefined" ? navigator.onLine : true);
     void listOfflinePhotos().then(setPendingOffline);
+
+    let cancelled = false;
+    void ensureHostedOnnxLoaded((p) => {
+      if (!cancelled) setHostedProgress(p);
+    }).then((info) => {
+      if (!cancelled && info) {
+        setLoadedOnnx(info);
+      }
+    });
 
     if (typeof window !== "undefined") {
       if ("serviceWorker" in navigator) {
@@ -305,10 +319,14 @@ export function InspectionWorkspace() {
       window.addEventListener("online", onOnline);
       window.addEventListener("offline", onOffline);
       return () => {
+        cancelled = true;
         window.removeEventListener("online", onOnline);
         window.removeEventListener("offline", onOffline);
       };
     }
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   // Gate de autenticação: somente anexa listeners quando user está autenticado
@@ -690,14 +708,19 @@ export function InspectionWorkspace() {
               className="hidden xl:flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-800/80 px-3 py-1.5 text-xs hover:bg-slate-700"
             >
               <ShieldCheck
-                className={`h-4 w-4 ${isProductionModelActive ? "text-emerald-400" : "text-amber-400"}`}
+                className={`h-4 w-4 ${isProductionModelActive ? "text-emerald-400" : "text-blue-400"}`}
               />
               <span className="font-mono text-slate-200">
                 {loadedOnnx
-                  ? `ONNX · ${loadedOnnx.metadata.model_version.slice(0, 22)}`
-                  : remoteEndpointUrl
-                    ? "ONNX Cloud API · Ativo"
-                    : "RF-DETR-Seg · Conectar ONNX"}
+                  ? `ONNX · ${loadedOnnx.metadata.model_version.slice(0, 26)}`
+                  : hostedProgress &&
+                      (hostedProgress.stage === "downloading" ||
+                        hostedProgress.stage === "initializing" ||
+                        hostedProgress.stage === "checking")
+                    ? `Carregando v1.1.0 · ${hostedProgress.percent}%`
+                    : remoteEndpointUrl
+                      ? "ONNX Cloud API · Ativo"
+                      : "RF-DETR-Seg · Modelo ONNX"}
               </span>
             </button>
 
@@ -744,12 +767,37 @@ export function InspectionWorkspace() {
           <div className="mx-auto flex max-w-7xl items-center gap-2">
             <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-600" />
             <span>
-              <strong>Motor de Inferência Real Conectado:</strong>{" "}
+              <strong>Motor Neural Real Ativo:</strong>{" "}
               {loadedOnnx
-                ? `ONNX Runtime Web (${loadedOnnx.provider}) executando ${loadedOnnx.metadata.model_version} (T=${loadedOnnx.metadata.temperature}).`
+                ? `${loadedOnnx.source === "hosted_cloud_run" ? "ONNX Embarcado Cloud Run" : "ONNX Runtime Web"} (${loadedOnnx.provider}) executando ${loadedOnnx.metadata.model_version} (${loadedOnnx.metadata.image_size}px · T=${loadedOnnx.metadata.temperature}).`
                 : `Gateway Cloud API (/api/infer) conectado em ${remoteEndpointUrl}.`}{" "}
-              Roteamento calibrado de 3 zonas ativo.
+              Segmentação de instâncias + roteamento calibrado de 3 zonas ativo.
             </span>
+          </div>
+        </div>
+      ) : hostedProgress &&
+        (hostedProgress.stage === "checking" ||
+          hostedProgress.stage === "downloading" ||
+          hostedProgress.stage === "initializing") ? (
+        <div className="border-b border-blue-200 bg-blue-50 px-4 py-2 text-xs text-blue-950">
+          <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 flex-wrap">
+            <div className="flex items-center gap-2">
+              <RefreshCw className="h-3.5 w-3.5 shrink-0 animate-spin text-blue-600" />
+              <span>
+                <strong>Inicializando Modelo Embarcado:</strong> {hostedProgress.detail}
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <div className="h-1.5 w-28 overflow-hidden rounded-full bg-blue-200">
+                <div
+                  className="h-full bg-blue-600 transition-all duration-300"
+                  style={{ width: `${hostedProgress.percent}%` }}
+                />
+              </div>
+              <span className="font-mono text-[11px] font-semibold text-blue-800">
+                {hostedProgress.percent}%
+              </span>
+            </div>
           </div>
         </div>
       ) : (
@@ -758,9 +806,8 @@ export function InspectionWorkspace() {
             <div className="flex items-center gap-2">
               <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
               <span>
-                <strong>Transparência de Confiabilidade:</strong> Modo Diagnóstico Preview ativo até
-                carregar o <code className="font-mono">.onnx</code> treinado no Colab/Drive (todos
-                os novos achados exigem revisão técnica).
+                <strong>Transparência de Confiabilidade:</strong> Sessão ONNX inativa — reative o
+                modelo embarcado na aba Modelo ONNX.
               </span>
             </div>
             <button
@@ -768,7 +815,7 @@ export function InspectionWorkspace() {
               onClick={() => setActiveTab("model")}
               className="rounded border border-amber-300 bg-white px-2.5 py-0.5 text-[11px] font-semibold text-amber-900 hover:bg-amber-100"
             >
-              Conectar Modelo ONNX →
+              Abrir Modelo ONNX →
             </button>
           </div>
         </div>
@@ -1093,6 +1140,8 @@ export function InspectionWorkspace() {
                   remoteEndpointUrl={remoteEndpointUrl}
                   onChangeRemoteEndpointUrl={setRemoteEndpointUrl}
                   onModelStateChange={setLoadedOnnx}
+                  hostedProgress={hostedProgress}
+                  onHostedProgressChange={setHostedProgress}
                 />
               ) : activeTab === "activelearning" ? (
                 <ActiveLearningPanel

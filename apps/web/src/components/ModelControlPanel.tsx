@@ -15,9 +15,11 @@ import {
   Upload,
 } from "lucide-react";
 import {
+  ensureHostedOnnxLoaded,
   getLoadedOnnxInfo,
   loadOnnxModelFiles,
   unloadOnnxSession,
+  type HostedLoadProgress,
   type LoadedOnnxSessionInfo,
 } from "@/lib/onnxBrowserEngine";
 
@@ -29,6 +31,11 @@ interface ServerModelStatus {
   is_production_trained: boolean;
   taxonomy_version: string;
   calibration_temperature: number;
+  image_size?: number;
+  hosted_onnx_available?: boolean;
+  hosted_onnx_url?: string | null;
+  hosted_metadata_url?: string | null;
+  hosted_onnx_size_mb?: number;
   inference_endpoint_configured: boolean;
   inference_endpoint_healthy: boolean;
   drive_exports_folder_id: string;
@@ -41,12 +48,16 @@ interface ModelControlPanelProps {
   remoteEndpointUrl: string;
   onChangeRemoteEndpointUrl: (url: string) => void;
   onModelStateChange: (info: LoadedOnnxSessionInfo | null) => void;
+  hostedProgress?: HostedLoadProgress | null;
+  onHostedProgressChange?: (p: HostedLoadProgress | null) => void;
 }
 
 export function ModelControlPanel({
   remoteEndpointUrl,
   onChangeRemoteEndpointUrl,
   onModelStateChange,
+  hostedProgress,
+  onHostedProgressChange,
 }: ModelControlPanelProps) {
   const [serverStatus, setServerStatus] = useState<ServerModelStatus | null>(null);
   const [loadedOnnx, setLoadedOnnx] = useState<LoadedOnnxSessionInfo | null>(() =>
@@ -73,7 +84,30 @@ export function ModelControlPanel({
 
   useEffect(() => {
     void refreshStatus();
-  }, []);
+    setLoadedOnnx(getLoadedOnnxInfo());
+  }, [hostedProgress?.stage]);
+
+  async function handleReloadHosted() {
+    setLoadingOnnx(true);
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      const info = await ensureHostedOnnxLoaded((p) => onHostedProgressChange?.(p));
+      if (info) {
+        setLoadedOnnx(info);
+        onModelStateChange(info);
+        setStatusMsg(
+          `Modelo embarcado ${info.metadata.model_version} (${info.fileSizeMb} MB) ativo via ${info.provider} direto da infra Cloud Run!`
+        );
+      } else {
+        setErrorMsg("Modelo embarcado indisponível no servidor.");
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Erro ao carregar modelo embarcado.");
+    } finally {
+      setLoadingOnnx(false);
+    }
+  }
 
   async function handleLoadOnnx() {
     if (!onnxFile) return;
@@ -100,7 +134,7 @@ export function ModelControlPanel({
     setOnnxFile(null);
     setMetaFile(null);
     onModelStateChange(null);
-    setStatusMsg("Sessão ONNX descarregada. Voltando ao modo padrão.");
+    setStatusMsg("Sessão ONNX descarregada. Você pode reativar o modelo embarcado a qualquer momento.");
   }
 
   function handleSaveEndpoint() {
@@ -119,12 +153,16 @@ export function ModelControlPanel({
   }
 
   const activeEngineLabel = loadedOnnx
-    ? `ONNX Runtime Web (${loadedOnnx.provider})`
-    : remoteEndpointUrl
-      ? "Cloud GPU / FastAPI Remoto (/api/infer)"
-      : serverStatus?.inference_endpoint_healthy
-        ? "Cloud GPU Conectado (Servidor)"
-        : "Diagnóstico Preview (pré-treino)";
+    ? loadedOnnx.source === "hosted_cloud_run"
+      ? `ONNX Embarcado Cloud Run (${loadedOnnx.provider})`
+      : `ONNX Customizado (${loadedOnnx.provider})`
+    : hostedProgress && (hostedProgress.stage === "downloading" || hostedProgress.stage === "initializing")
+      ? `Carregando v1.1.0 (${hostedProgress.percent}%)`
+      : remoteEndpointUrl
+        ? "Cloud GPU / FastAPI Remoto (/api/infer)"
+        : serverStatus?.hosted_onnx_available
+          ? `Embarcado Pronto (${serverStatus.model_version})`
+          : "Diagnóstico Preview (pré-treino)";
 
   return (
     <div className="space-y-4">
@@ -134,19 +172,18 @@ export function ModelControlPanel({
           <div>
             <h3 className="flex items-center gap-2 text-sm font-bold text-slate-900">
               <Cpu className="h-4 w-4 text-blue-600" />
-              Conexão do Modelo ONNX (Google Drive → Cloud Run)
+              Motor Neural RF-DETR-Seg · Embarcado na Infra Cloud Run
             </h3>
             <p className="text-xs text-slate-500">
-              Carregue o arquivo <code className="font-mono">.onnx</code> +{" "}
-              <code className="font-mono">.metadata.json</code> exportados do Colab na pasta{" "}
-              <code className="font-mono">06_models_and_reports/exports/</code> ou conecte um worker
-              FastAPI em GPU.
+              O modelo treinado (<code className="font-mono">v1.1.0</code>, Apache 2.0) roda
+              automaticamente direto na infraestrutura da aplicação e fica em cache offline no
+              dispositivo — nenhum download manual é necessário.
             </p>
           </div>
 
           <span
             className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold ${
-              loadedOnnx || remoteEndpointUrl || serverStatus?.inference_endpoint_healthy
+              loadedOnnx || remoteEndpointUrl || serverStatus?.hosted_onnx_available
                 ? "border-emerald-200 bg-emerald-50 text-emerald-800"
                 : "border-amber-200 bg-amber-50 text-amber-800"
             }`}
@@ -155,6 +192,44 @@ export function ModelControlPanel({
             {activeEngineLabel}
           </span>
         </div>
+
+        {/* Barra de progresso ou status do modelo embarcado */}
+        {hostedProgress &&
+          (hostedProgress.stage === "checking" ||
+            hostedProgress.stage === "downloading" ||
+            hostedProgress.stage === "initializing") && (
+            <div className="rounded-lg border border-blue-200 bg-blue-50 p-3 space-y-1.5">
+              <div className="flex items-center justify-between text-xs font-medium text-blue-900">
+                <span>{hostedProgress.detail}</span>
+                <span className="font-mono">{hostedProgress.percent}%</span>
+              </div>
+              <div className="h-2 w-full overflow-hidden rounded-full bg-blue-200">
+                <div
+                  className="h-full bg-blue-600 transition-all duration-300"
+                  style={{ width: `${hostedProgress.percent}%` }}
+                />
+              </div>
+            </div>
+          )}
+
+        {serverStatus?.hosted_onnx_available && !loadedOnnx && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 p-3 text-xs text-emerald-950">
+            <span>
+              <strong>Modelo Embarcado Disponível:</strong>{" "}
+              <code className="font-mono">{serverStatus.model_version}</code> (
+              {serverStatus.hosted_onnx_size_mb} MB · {serverStatus.image_size || 432}px · 16
+              classes)
+            </span>
+            <button
+              type="button"
+              disabled={loadingOnnx}
+              onClick={() => void handleReloadHosted()}
+              className="rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+            >
+              {loadingOnnx ? "Carregando..." : "Ativar Modelo Embarcado"}
+            </button>
+          </div>
+        )}
 
         {/* Atalhos diretos para Google Drive e Colab Fase 2 */}
         <div className="flex flex-wrap gap-2">

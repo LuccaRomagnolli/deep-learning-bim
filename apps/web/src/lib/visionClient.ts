@@ -1,6 +1,10 @@
 "use client";
 
-import { getLoadedOnnxInfo, runOnnxBrowserInference } from "./onnxBrowserEngine";
+import {
+  ensureHostedOnnxLoaded,
+  getLoadedOnnxInfo,
+  runOnnxBrowserInference,
+} from "./onnxBrowserEngine";
 import { getTaxonomyByCode, nbr16747Defaults } from "./taxonomy";
 import type { ImageQualityReport, QCStatus } from "./types";
 
@@ -193,7 +197,10 @@ export async function analyzePhotoInBrowser(
     recommendations,
   };
 
-  // 1. Se houver modelo ONNX treinado carregado no navegador (WebGPU/WASM), usa inferência real!
+  // 1. Garante o modelo ONNX treinado embarcado na infra Cloud Run (zero download manual)
+  if (!getLoadedOnnxInfo()) {
+    await ensureHostedOnnxLoaded();
+  }
   if (getLoadedOnnxInfo()) {
     const onnxRes = await runOnnxBrowserInference(img);
     return {
@@ -202,7 +209,10 @@ export async function analyzePhotoInBrowser(
       height: origH,
       qcReport,
       modelVersion: onnxRes.info.metadata.model_version,
-      modelMode: "onnx_web_runtime",
+      modelMode:
+        onnxRes.info.source === "hosted_cloud_run"
+          ? "onnx_hosted_web_runtime"
+          : "onnx_web_runtime",
       findings: onnxRes.findings,
     };
   }

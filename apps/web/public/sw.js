@@ -1,4 +1,4 @@
-const CACHE_NAME = "dl-bim-pwa-v1";
+const CACHE_NAME = "dl-bim-pwa-v2";
 const PRECACHE_URLS = ["/", "/manifest.json"];
 
 self.addEventListener("install", (event) => {
@@ -31,8 +31,12 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Cache-first para assets estáticos imutáveis do Next.js
-  if (url.pathname.startsWith("/_next/static/") || url.pathname === "/icon.svg") {
+  // Cache-first para assets estáticos imutáveis do Next.js e modelos ONNX embarcados
+  if (
+    url.pathname.startsWith("/_next/static/") ||
+    url.pathname.startsWith("/models/") ||
+    url.pathname === "/icon.svg"
+  ) {
     event.respondWith(
       caches.match(req).then(
         (cached) =>
