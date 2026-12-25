@@ -83,7 +83,7 @@ export function getDefaultBundleMetadata(): OnnxBundleMetadata {
     taxonomy_version: "1.0.0",
     taxonomy_fingerprint: "b1ec02576fe53d75",
     image_size: 432,
-    temperature: 1.15,
+    temperature: 0.6776,
     class_codes: OFFICIAL_TAXONOMY.map((c) => c.code),
     confirm_thresholds: Object.fromEntries(
       OFFICIAL_TAXONOMY.map((c) => [c.code, c.confirm_threshold])

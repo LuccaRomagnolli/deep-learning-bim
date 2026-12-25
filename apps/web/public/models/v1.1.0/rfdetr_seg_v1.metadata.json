@@ -1,11 +1,11 @@
 {
-  "model_version": "rfdetr_seg_pathology_v1.1.0",
+  "model_version": "v1.1.0-rfdetr-seg-m",
   "architecture": "rfdetr-seg-medium",
   "license": "Apache-2.0",
   "taxonomy_version": "1.0.0",
   "taxonomy_fingerprint": "b1ec02576fe53d75",
   "image_size": 432,
-  "temperature": 1.15,
+  "temperature": 0.6776,
   "class_codes": [
     "crack_structural",
     "spalling",
@@ -60,5 +60,5 @@
     "metal_corrosion": 0.36,
     "constructive_defect_exec": 0.4
   },
-  "exported_at": "2026-12-24T15:06:16.686927+00:00"
+  "exported_at": "2026-12-25T14:18:10.206519+00:00"
 }

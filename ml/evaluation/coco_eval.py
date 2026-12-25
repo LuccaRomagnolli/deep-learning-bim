@@ -20,6 +20,7 @@ class PredictionRecord:
     score: float
     bbox_xywh: tuple[float, float, float, float]
     mask: np.ndarray | None = None  # bool/uint8 (H, W)
+    mask_rle: dict[str, Any] | None = None  # COCO RLE compacto (evita OOM em 4K)
 
 
 def _box_iou_xywh(
@@ -219,7 +220,11 @@ def _try_pycocotools_eval(
             "score": float(pred.score),
         }
         bbox_dts.append(base)
-        if pred.mask is not None:
+        if pred.mask_rle is not None:
+            segm_item = dict(base)
+            segm_item["segmentation"] = pred.mask_rle
+            segm_dts.append(segm_item)
+        elif pred.mask is not None:
             rle = mask_utils.encode(np.asfortranarray(pred.mask.astype(np.uint8)))
             rle["counts"] = rle["counts"].decode("utf-8")
             segm_item = dict(base)
