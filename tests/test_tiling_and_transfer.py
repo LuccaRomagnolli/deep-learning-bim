@@ -71,6 +71,11 @@ def test_tile_coco_split_preserves_polygons_and_hard_negatives(tmp_path: Path) -
     out_coco = json.loads(out_json.read_text(encoding="utf-8"))
     assert out_coco["info"]["sahi_tiled"] is True
     assert len(out_coco["annotations"]) >= 2
+    from ml.data_engine.coco_validator import validate_coco_dataset
+    from ml.data_engine.taxonomy import load_taxonomy
+
+    rep = validate_coco_dataset(out_json, load_taxonomy(), min_hard_negative_ratio=0.10)
+    assert rep.valid, [i.model_dump() for i in rep.issues]
 
 
 def test_apply_class_nms_suppresses_duplicate_queries() -> None:

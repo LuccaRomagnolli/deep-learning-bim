@@ -153,29 +153,43 @@ def tile_coco_split(
             global_anns: list[dict[str, Any]] = []
             for ann in orig_anns:
                 seg_out: list[list[float]] = []
+                total_scaled_area = 0.0
+                all_gx: list[float] = []
+                all_gy: list[float] = []
                 for poly in ann.get("segmentation") or []:
                     if isinstance(poly, list) and len(poly) >= 6:
                         scaled_poly = [
                             round(float(v) * (gw / w if idx % 2 == 0 else gh / h), 2)
                             for idx, v in enumerate(poly)
                         ]
+                        gxs = scaled_poly[0::2]
+                        gys = scaled_poly[1::2]
+                        n_pts = len(gxs)
+                        a2 = 0.0
+                        for i in range(n_pts):
+                            j = (i + 1) % n_pts
+                            a2 += gxs[i] * gys[j] - gxs[j] * gys[i]
+                        p_area = abs(a2) * 0.5
+                        if p_area < 24.0:
+                            continue
                         seg_out.append(scaled_poly)
-                if not seg_out:
+                        total_scaled_area += p_area
+                        all_gx.extend(gxs)
+                        all_gy.extend(gys)
+                if not seg_out or total_scaled_area < 24.0 or not all_gx:
                     continue
-                bx, by, bw, bh = [float(v) for v in ann["bbox"][:4]]
+                gbx1, gby1 = min(all_gx), min(all_gy)
+                gbw, gbh = max(all_gx) - gbx1, max(all_gy) - gby1
+                if gbw < 4.0 or gbh < 4.0:
+                    continue
                 global_anns.append(
                     {
                         **ann,
                         "id": next_ann_id,
                         "image_id": next_img_id,
                         "segmentation": seg_out,
-                        "bbox": [
-                            round(bx * gw / w, 2),
-                            round(by * gh / h, 2),
-                            round(bw * gw / w, 2),
-                            round(bh * gh / h, 2),
-                        ],
-                        "area": round(float(ann.get("area", bw * bh)) * (gw * gh) / max(1, w * h), 2),
+                        "bbox": [round(gbx1, 2), round(gby1, 2), round(gbw, 2), round(gbh, 2)],
+                        "area": round(total_scaled_area, 2),
                     }
                 )
                 next_ann_id += 1

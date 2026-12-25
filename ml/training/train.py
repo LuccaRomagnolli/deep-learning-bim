@@ -339,8 +339,22 @@ class RFDETRSegAdapter(SegmentationTrainerAdapter):
         init_kwargs: dict[str, Any] = {"resolution": config.training.image_size}
         # Transfer Learning Stage-2: inicializa pesos a partir de checkpoint anterior (ex.: v1.1.0)
         if pretrain_weights is not None and pretrain_weights.exists() and resume_ckpt is None:
-            init_kwargs["pretrain_weights"] = str(pretrain_weights)
-        model = model_cls(**init_kwargs)
+            try:
+                model = model_cls(
+                    resolution=config.training.image_size,
+                    pretrain_weights=str(pretrain_weights),
+                    num_classes=len(taxonomy.classes),
+                )
+            except Exception as exc:
+                warnings.warn(
+                    f"Não foi possível carregar pretrain_weights={pretrain_weights} "
+                    f"({exc}); iniciando com pesos DINOv2 COCO-2017 padrão.",
+                    RuntimeWarning,
+                    stacklevel=2,
+                )
+                model = model_cls(**init_kwargs)
+        else:
+            model = model_cls(**init_kwargs)
 
         train_kwargs: dict[str, Any] = {
             "dataset_dir": str(rfdetr_dataset_dir),
