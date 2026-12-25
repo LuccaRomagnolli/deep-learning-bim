@@ -105,7 +105,9 @@ class Dacl10kIngestor(DatasetIngestor):
                 class_counts[self.taxonomy.by_id[cat_id].code] += 1
                 next_ann_id += 1
 
-            is_neg = len(img_anns) == 0
+            # Somente marca como Hard Negative verificado se a imagem realmente não tiver NENHUM objeto
+            # (evita contaminar negativos com fotos que tinham grafite/danos não mapeados)
+            is_neg = len(img_anns) == 0 and len(raw_objects) == 0
             if is_neg:
                 hard_negatives += 1
 

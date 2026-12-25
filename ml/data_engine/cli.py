@@ -16,6 +16,7 @@ from ml.data_engine.pipeline import build_curated_release
 from ml.data_engine.sharding import extract_shards, pack_dataset_shards, verify_shards
 from ml.data_engine.splitter import stratified_group_split
 from ml.data_engine.taxonomy import load_taxonomy
+from ml.data_engine.tiling import tile_coco_split
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -89,6 +90,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_hitl.add_argument("--bundle-json", type=Path, required=True)
     p_hitl.add_argument("--output-dir", type=Path, required=True)
     p_hitl.add_argument("--include-all-reviewed", action="store_true")
+
+    p_tile = sub.add_parser(
+        "tile-dataset",
+        help="Fatia splits train/val de alta resolução em tiles SAHI 672x672 (preserva test.json intacto).",
+    )
+    p_tile.add_argument("--curated-dir", type=Path, required=True)
+    p_tile.add_argument("--output-dir", type=Path, required=True)
+    p_tile.add_argument("--tile-size", type=int, default=672)
+    p_tile.add_argument("--overlap", type=float, default=0.20)
+    p_tile.add_argument("--min-dim-to-tile", type=int, default=900)
+    p_tile.add_argument("--max-empty-ratio", type=float, default=0.18)
 
     return parser
 
@@ -195,6 +207,42 @@ def main(argv: list[str] | None = None) -> int:
             only_active_learning=not args.include_all_reviewed,
         )
         print(json.dumps(report, indent=2, ensure_ascii=False))
+        return 0
+
+    if args.command == "tile-dataset":
+        import shutil
+
+        curated = args.curated_dir
+        out_dir = args.output_dir
+        out_imgs = out_dir / "images"
+        out_imgs.mkdir(parents=True, exist_ok=True)
+        stats: dict[str, dict[str, int]] = {}
+        for split_name in ("train", "val"):
+            src_json = curated / f"{split_name}.json"
+            if not src_json.exists():
+                continue
+            stats[split_name] = tile_coco_split(
+                split_json=src_json,
+                images_src_dir=curated / "images",
+                output_images_dir=out_imgs,
+                output_json=out_dir / f"{split_name}.json",
+                tile_size=args.tile_size,
+                overlap=args.overlap,
+                min_dim_to_tile=args.min_dim_to_tile,
+                max_empty_tile_ratio=args.max_empty_ratio,
+            )
+        # Preserva test.json (Golden Test Set) intacto para comparação justa entre releases
+        test_json = curated / "test.json"
+        if test_json.exists():
+            shutil.copy2(test_json, out_dir / "test.json")
+            test_coco = json.loads(test_json.read_text(encoding="utf-8"))
+            for im in test_coco.get("images", []):
+                fname = Path(str(im["file_name"])).name
+                src_im = curated / "images" / fname
+                dst_im = out_imgs / fname
+                if src_im.exists() and not dst_im.exists():
+                    shutil.copy2(src_im, dst_im)
+        print(json.dumps(stats, indent=2, ensure_ascii=False))
         return 0
 
     return 1

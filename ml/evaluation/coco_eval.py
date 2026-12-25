@@ -261,6 +261,26 @@ def _try_pycocotools_eval(
     return (map50_mask, map50_95_mask, map50_box, per_cat_ap50)
 
 
+def _apply_class_nms(
+    predictions: list[PredictionRecord],
+    iou_threshold: float = 0.55,
+) -> list[PredictionRecord]:
+    """Suprime queries duplicadas da mesma classe/imagem (alinhado ao pós-processamento ONNX)."""
+    by_img_cat: dict[tuple[int, int], list[PredictionRecord]] = {}
+    for pred in predictions:
+        by_img_cat.setdefault((pred.image_id, pred.category_id), []).append(pred)
+
+    kept: list[PredictionRecord] = []
+    for preds in by_img_cat.values():
+        ordered = sorted(preds, key=lambda p: p.score, reverse=True)
+        selected: list[PredictionRecord] = []
+        for cand in ordered:
+            if all(_box_iou_xywh(cand.bbox_xywh, prev.bbox_xywh) < iou_threshold for prev in selected):
+                selected.append(cand)
+        kept.extend(selected)
+    return kept
+
+
 def evaluate_coco_predictions(
     gt_coco: dict[str, Any],
     predictions: list[PredictionRecord],
@@ -270,11 +290,14 @@ def evaluate_coco_predictions(
     golden_set_iaa_iou: float = 0.80,
     healthy_fp_threshold: float = 0.50,
     iou_match_threshold: float = 0.50,
+    nms_iou_threshold: float = 0.55,
 ) -> tuple[ModelMetrics, float, dict[str, Any]]:
     """Executa avaliação COCO real, Recall/F2 em classes críticas, FPR saudável e Temperature Scaling.
 
     Retorna `(ModelMetrics, calibrated_temperature, details_dict)`.
     """
+    if nms_iou_threshold > 0.0 and predictions:
+        predictions = _apply_class_nms(predictions, iou_threshold=nms_iou_threshold)
     iou_grid = [round(0.50 + 0.05 * i, 2) for i in range(10)]
     coco_res = _try_pycocotools_eval(gt_coco, predictions)
     backend = "pycocotools"

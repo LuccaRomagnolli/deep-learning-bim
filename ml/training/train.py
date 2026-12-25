@@ -283,8 +283,29 @@ class SegmentationTrainerAdapter(ABC):
         taxonomy: TaxonomyConfig,
         output_dir: Path,
         resume_ckpt: Path | None = None,
+        pretrain_weights: Path | None = None,
     ) -> Path:
         """Executa o treinamento e retorna o caminho do melhor checkpoint salvo."""
+
+
+def _resolve_rfdetr_seg_cls(architecture: str) -> Any:
+    """Resolve a classe RF-DETR-Seg (Apache 2.0) conforme a arquitetura configurada."""
+    try:
+        import rfdetr  # type: ignore[import-not-found]
+    except ImportError as exc:
+        raise RuntimeError(
+            "Pacote 'rfdetr[train,onnx]' não instalado. Instale o grupo de treino GPU: "
+            "pip install -e '.[train]'"
+        ) from exc
+
+    arch = architecture.lower()
+    if "large" in arch and hasattr(rfdetr, "RFDETRSegLarge"):
+        return rfdetr.RFDETRSegLarge
+    if "xlarge" in arch and hasattr(rfdetr, "RFDETRSegXLarge"):
+        return rfdetr.RFDETRSegXLarge
+    if "small" in arch and hasattr(rfdetr, "RFDETRSegSmall"):
+        return rfdetr.RFDETRSegSmall
+    return rfdetr.RFDETRSegMedium
 
 
 class RFDETRSegAdapter(SegmentationTrainerAdapter):
@@ -298,14 +319,9 @@ class RFDETRSegAdapter(SegmentationTrainerAdapter):
         taxonomy: TaxonomyConfig,
         output_dir: Path,
         resume_ckpt: Path | None = None,
+        pretrain_weights: Path | None = None,
     ) -> Path:
-        try:
-            from rfdetr import RFDETRSegMedium  # type: ignore[import-not-found]
-        except ImportError as exc:
-            raise RuntimeError(
-                "Pacote 'rfdetr[train,onnx]' não instalado. Instale o grupo de treino GPU: "
-                "pip install -e '.[train]'"
-            ) from exc
+        model_cls = _resolve_rfdetr_seg_cls(config.architecture)
 
         coco_root = Path(config.dataset.coco_root)
         rfdetr_dataset_dir = coco_root / "rfdetr_coco"
@@ -320,7 +336,12 @@ class RFDETRSegAdapter(SegmentationTrainerAdapter):
             )
 
         output_dir.mkdir(parents=True, exist_ok=True)
-        model = RFDETRSegMedium(resolution=config.training.image_size)
+        init_kwargs: dict[str, Any] = {"resolution": config.training.image_size}
+        # Transfer Learning Stage-2: inicializa pesos a partir de checkpoint anterior (ex.: v1.1.0)
+        if pretrain_weights is not None and pretrain_weights.exists() and resume_ckpt is None:
+            init_kwargs["pretrain_weights"] = str(pretrain_weights)
+        model = model_cls(**init_kwargs)
+
         train_kwargs: dict[str, Any] = {
             "dataset_dir": str(rfdetr_dataset_dir),
             "epochs": config.training.epochs,
@@ -333,13 +354,23 @@ class RFDETRSegAdapter(SegmentationTrainerAdapter):
             "use_ema": config.training.use_ema,
             "output_dir": str(output_dir),
         }
-        if resume_ckpt is not None:
-            sig = inspect.signature(model.train)
-            has_kwargs = any(
-                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
-            )
-            if "resume" in sig.parameters or has_kwargs:
-                train_kwargs["resume"] = str(resume_ckpt)
+
+        sig = inspect.signature(model.train)
+        has_kwargs = any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+        )
+        optional_params: dict[str, Any] = {
+            "early_stopping": True,
+            "early_stopping_patience": config.training.early_stopping_patience,
+            "multi_scale": True,
+            "warmup_epochs": 2.0,
+        }
+        for key, val in optional_params.items():
+            if key in sig.parameters or has_kwargs:
+                train_kwargs[key] = val
+
+        if resume_ckpt is not None and ("resume" in sig.parameters or has_kwargs):
+            train_kwargs["resume"] = str(resume_ckpt)
         model.train(**train_kwargs)
         for name in (
             "checkpoint_best_total.pth",
@@ -357,20 +388,16 @@ def export_rfdetr_checkpoint_to_onnx(
     export_dir: Path,
     taxonomy: TaxonomyConfig,
     model_version: str = "v1.0.0-rfdetr-seg-m",
+    architecture: str = "rfdetr-seg-medium",
     image_size: int = 672,
     temperature: float = 1.15,
     output_name: str = "rfdetr_seg_v1",
 ) -> tuple[Path, Path]:
     """Exporta um checkpoint treinado do RF-DETR-Seg para ONNX + `.metadata.json` pronto para o App."""
-    try:
-        from rfdetr import RFDETRSegMedium  # type: ignore[import-not-found]
-    except ImportError as exc:
-        raise RuntimeError(
-            "Instale 'rfdetr[onnx]' para exportar o modelo para ONNX: pip install 'rfdetr[onnx]'"
-        ) from exc
+    model_cls = _resolve_rfdetr_seg_cls(architecture)
 
     export_dir.mkdir(parents=True, exist_ok=True)
-    model = RFDETRSegMedium(
+    model = model_cls(
         pretrain_weights=str(checkpoint_path),
         resolution=image_size,
         num_classes=len(taxonomy.classes),
@@ -382,6 +409,7 @@ def export_rfdetr_checkpoint_to_onnx(
         opset_version=17,
         notes={
             "model_version": model_version,
+            "architecture": architecture,
             "taxonomy_version": taxonomy.version,
             "taxonomy_fingerprint": taxonomy.fingerprint(),
             "temperature": temperature,
@@ -396,7 +424,7 @@ def export_rfdetr_checkpoint_to_onnx(
         onnx_path=onnx_path,
         taxonomy=taxonomy,
         model_version=model_version,
-        architecture="rfdetr-seg-medium",
+        architecture=architecture,
         license_name="Apache-2.0",
         image_size=image_size,
         temperature=temperature,
@@ -415,6 +443,7 @@ class UltralyticsSegAdapter(SegmentationTrainerAdapter):
         taxonomy: TaxonomyConfig,
         output_dir: Path,
         resume_ckpt: Path | None = None,
+        pretrain_weights: Path | None = None,
     ) -> Path:
         warnings.warn(
             "Ultralytics usa licença AGPL-3.0. Para apps comerciais de código fechado, "
@@ -462,6 +491,10 @@ def run_training_pipeline(
     image_size_override: int | None = None,
     coco_root_override: Path | None = None,
     experiment_name_override: str | None = None,
+    architecture_override: str | None = None,
+    lr_override: float | None = None,
+    lr_encoder_override: float | None = None,
+    pretrain_weights: Path | None = None,
     resume_arg: str | None = None,
     export_onnx_dir: Path | None = None,
 ) -> dict:
@@ -479,6 +512,12 @@ def run_training_pipeline(
         config.dataset.coco_root = str(coco_root_override)
     if experiment_name_override is not None:
         config.experiment_name = experiment_name_override
+    if architecture_override is not None:
+        config.architecture = architecture_override
+    if lr_override is not None:
+        config.training.learning_rate = lr_override
+    if lr_encoder_override is not None:
+        config.training.lr_encoder = lr_encoder_override
 
     taxonomy = load_taxonomy(config.dataset.taxonomy_path)
     set_deterministic_seed(config.seed)
@@ -526,6 +565,9 @@ def run_training_pipeline(
         "batch_size": config.training.batch_size,
         "grad_accum_steps": config.training.grad_accum_steps,
         "image_size": config.training.image_size,
+        "learning_rate": config.training.learning_rate,
+        "lr_encoder": config.training.lr_encoder,
+        "pretrain_weights": str(pretrain_weights) if pretrain_weights is not None else None,
         "resumed_from": str(resume_ckpt) if resume_ckpt is not None else None,
         "validation": validation_summary,
     }
@@ -550,7 +592,13 @@ def run_training_pipeline(
         syncer.start()
 
     try:
-        best_ckpt = adapter.train(config, taxonomy, output_dir, resume_ckpt=resume_ckpt)
+        best_ckpt = adapter.train(
+            config,
+            taxonomy,
+            output_dir,
+            resume_ckpt=resume_ckpt,
+            pretrain_weights=pretrain_weights,
+        )
     finally:
         if syncer is not None:
             syncer.stop()
@@ -572,6 +620,7 @@ def run_training_pipeline(
             export_dir=export_onnx_dir,
             taxonomy=taxonomy,
             model_version=f"{config.experiment_name}",
+            architecture=config.architecture,
             image_size=config.training.image_size,
         )
         run_meta["exported_onnx"] = str(onnx_path)
@@ -598,6 +647,20 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--coco-root", type=Path, default=None, help="Sobrescreve dataset.coco_root.")
     parser.add_argument("--experiment-name", type=str, default=None, help="Sobrescreve experiment_name.")
     parser.add_argument(
+        "--architecture",
+        type=str,
+        default=None,
+        help="Sobrescreve arquitetura (ex.: rfdetr-seg-medium, rfdetr-seg-large).",
+    )
+    parser.add_argument("--lr", type=float, default=None, help="Sobrescreve learning_rate.")
+    parser.add_argument("--lr-encoder", type=float, default=None, help="Sobrescreve lr_encoder.")
+    parser.add_argument(
+        "--pretrain-weights",
+        type=Path,
+        default=None,
+        help="Checkpoint anterior (.pth) para Transfer Learning Stage-2 (ignorado se --resume achar ckpt).",
+    )
+    parser.add_argument(
         "--resume",
         type=str,
         default=None,
@@ -621,6 +684,10 @@ def main(argv: list[str] | None = None) -> int:
         image_size_override=args.image_size,
         coco_root_override=args.coco_root,
         experiment_name_override=args.experiment_name,
+        architecture_override=args.architecture,
+        lr_override=args.lr,
+        lr_encoder_override=args.lr_encoder,
+        pretrain_weights=args.pretrain_weights,
         resume_arg=args.resume,
         export_onnx_dir=args.export_onnx_dir,
     )
